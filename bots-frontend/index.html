@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bot Manager - Makamesco</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: 'Segoe UI', sans-serif;
+      background: #0f0f1a;
+      color: #e0e0e0;
+      min-height: 100vh;
+    }
+    header {
+      background: #1a1a2e;
+      padding: 20px 30px;
+      border-bottom: 2px solid #00d4ff33;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    header h1 { font-size: 22px; color: #00d4ff; }
+    header span { font-size: 13px; color: #888; }
+    .container { max-width: 900px; margin: 40px auto; padding: 0 20px; }
+
+    .card {
+      background: #1a1a2e;
+      border: 1px solid #2a2a4a;
+      border-radius: 12px;
+      padding: 28px;
+      margin-bottom: 30px;
+    }
+    .card h2 { font-size: 17px; color: #00d4ff; margin-bottom: 20px; }
+
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 600px) { .form-grid { grid-template-columns: 1fr; } }
+
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label { font-size: 12px; color: #aaa; text-transform: uppercase; letter-spacing: 0.5px; }
+    .field input, .field select {
+      background: #0f0f1a;
+      border: 1px solid #2a2a4a;
+      border-radius: 8px;
+      padding: 10px 14px;
+      color: #e0e0e0;
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    .field input:focus, .field select:focus { border-color: #00d4ff; }
+    .field.full { grid-column: 1 / -1; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 24px;
+      border-radius: 8px;
+      border: none;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+      transition: all 0.2s;
+    }
+    .btn-primary { background: #00d4ff; color: #0f0f1a; }
+    .btn-primary:hover { background: #00b8d9; }
+    .btn-primary:disabled { background: #2a2a4a; color: #666; cursor: not-allowed; }
+    .btn-danger { background: #ff4444; color: #fff; padding: 8px 16px; font-size: 13px; }
+    .btn-danger:hover { background: #cc0000; }
+
+    .alert {
+      padding: 12px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-top: 16px;
+      display: none;
+    }
+    .alert.success { background: #00d4ff22; border: 1px solid #00d4ff55; color: #00d4ff; display: block; }
+    .alert.error { background: #ff444422; border: 1px solid #ff444455; color: #ff6666; display: block; }
+
+    .bots-list { display: flex; flex-direction: column; gap: 14px; }
+    .bot-item {
+      background: #0f0f1a;
+      border: 1px solid #2a2a4a;
+      border-radius: 10px;
+      padding: 16px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .bot-info { display: flex; flex-direction: column; gap: 4px; }
+    .bot-name { font-weight: 600; color: #fff; font-size: 15px; }
+    .bot-meta { font-size: 12px; color: #888; }
+    .bot-meta span { margin-right: 14px; }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .badge.running { background: #00d4ff22; color: #00d4ff; }
+    .badge.stopped { background: #88888822; color: #888; }
+    .badge.error { background: #ff444422; color: #ff6666; }
+    .badge.starting { background: #ffaa0022; color: #ffaa00; }
+
+    .empty-state {
+      text-align: center;
+      padding: 40px;
+      color: #555;
+    }
+    .empty-state svg { margin-bottom: 12px; }
+
+    .spinner {
+      width: 18px; height: 18px;
+      border: 2px solid #0f0f1a;
+      border-top-color: transparent;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: inline-block;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .actions-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 20px;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .refresh-btn {
+      background: transparent;
+      border: 1px solid #2a2a4a;
+      color: #aaa;
+      padding: 8px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .refresh-btn:hover { border-color: #00d4ff; color: #00d4ff; }
+  </style>
+</head>
+<body>
+
+<header>
+  <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+    <rect width="32" height="32" rx="8" fill="#00d4ff22"/>
+    <circle cx="16" cy="13" r="5" stroke="#00d4ff" stroke-width="2"/>
+    <path d="M8 26c0-4.418 3.582-8 8-8s8 3.582 8 8" stroke="#00d4ff" stroke-width="2" stroke-linecap="round"/>
+  </svg>
+  <div>
+    <h1>Bot Manager</h1>
+    <span>Makamesco Tech</span>
+  </div>
+</header>
+
+<div class="container">
+
+  <!-- Deploy Form -->
+  <div class="card">
+    <h2>Deploy New Bot</h2>
+    <form id="deployForm">
+      <div class="form-grid">
+        <div class="field full">
+          <label>Session ID *</label>
+          <input type="text" id="sessionId" placeholder="Paste your WhatsApp session ID here" required />
+        </div>
+        <div class="field">
+          <label>Owner WhatsApp Number *</label>
+          <input type="text" id="ownerNumber" placeholder="254712345678" required />
+        </div>
+        <div class="field">
+          <label>Bot Name</label>
+          <input type="text" id="botName" placeholder="KEITH-MD" />
+        </div>
+        <div class="field">
+          <label>Command Prefix</label>
+          <input type="text" id="prefix" placeholder="." />
+        </div>
+        <div class="field">
+          <label>Mode</label>
+          <select id="mode">
+            <option value="public">Public</option>
+            <option value="private">Private</option>
+          </select>
+        </div>
+      </div>
+      <div class="actions-row">
+        <button type="submit" class="btn btn-primary" id="deployBtn">
+          Deploy Bot
+        </button>
+        <span style="font-size:12px;color:#555;">Each bot runs on its own port starting from 15000</span>
+      </div>
+      <div class="alert" id="deployAlert"></div>
+    </form>
+  </div>
+
+  <!-- Bots List -->
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
+      <h2 style="margin:0">Running Bots</h2>
+      <button class="refresh-btn" onclick="loadBots()">↻ Refresh</button>
+    </div>
+    <div id="botsList" class="bots-list">
+      <div class="empty-state">Loading...</div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  const API = "https://deploy.makamesco-tech.co.ke/keith-api";
+
+  async function loadBots() {
+    const el = document.getElementById("botsList");
+    try {
+      const res = await fetch(`${API}/bots`);
+      const data = await res.json();
+      if (!data.bots || data.bots.length === 0) {
+        el.innerHTML = `<div class="empty-state">
+          <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
+            <circle cx="24" cy="24" r="23" stroke="#333" stroke-width="2"/>
+            <path d="M16 24h16M24 16v16" stroke="#333" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <p>No bots deployed yet. Deploy your first bot above.</p>
+        </div>`;
+        return;
+      }
+      el.innerHTML = data.bots.map(bot => `
+        <div class="bot-item">
+          <div class="bot-info">
+            <div class="bot-name">${bot.botName} <span class="badge ${bot.status}">${bot.status}</span></div>
+            <div class="bot-meta">
+              <span>📱 ${bot.ownerNumber}</span>
+              <span>🔌 Port ${bot.port}</span>
+              <span>🕐 ${new Date(bot.createdAt).toLocaleString()}</span>
+              ${bot.pid ? `<span>PID: ${bot.pid}</span>` : ''}
+            </div>
+            ${bot.error ? `<div style="color:#ff6666;font-size:12px;margin-top:4px;">⚠ ${bot.error}</div>` : ''}
+          </div>
+          <button class="btn btn-danger" onclick="stopBot('${bot.id}', this)">Stop</button>
+        </div>
+      `).join('');
+    } catch (err) {
+      el.innerHTML = `<div class="empty-state" style="color:#ff6666;">
+        Failed to connect to API. Make sure the server is running.
+      </div>`;
+    }
+  }
+
+  async function stopBot(id, btn) {
+    if (!confirm("Stop this bot?")) return;
+    btn.disabled = true;
+    btn.textContent = "Stopping...";
+    try {
+      await fetch(`${API}/bots/${id}`, { method: "DELETE" });
+      loadBots();
+    } catch {
+      btn.disabled = false;
+      btn.textContent = "Stop";
+    }
+  }
+
+  document.getElementById("deployForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("deployBtn");
+    const alert = document.getElementById("deployAlert");
+    alert.className = "alert";
+    alert.textContent = "";
+
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner"></span> Deploying...`;
+
+    const body = {
+      sessionId: document.getElementById("sessionId").value.trim(),
+      ownerNumber: document.getElementById("ownerNumber").value.trim(),
+      botName: document.getElementById("botName").value.trim() || "KEITH-MD",
+      prefix: document.getElementById("prefix").value.trim() || ".",
+      mode: document.getElementById("mode").value,
+    };
+
+    try {
+      const res = await fetch(`${API}/bots`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        alert.className = "alert success";
+        alert.textContent = `✓ Bot deployed! Running on port ${data.port}. It may take a minute to connect to WhatsApp.`;
+        document.getElementById("deployForm").reset();
+        loadBots();
+      } else {
+        alert.className = "alert error";
+        alert.textContent = `✗ ${data.message || "Deployment failed"}`;
+      }
+    } catch (err) {
+      alert.className = "alert error";
+      alert.textContent = "✗ Could not reach the API server. Check your connection.";
+    }
+
+    btn.disabled = false;
+    btn.innerHTML = "Deploy Bot";
+  });
+
+  loadBots();
+  setInterval(loadBots, 15000);
+</script>
+</body>
+</html>
