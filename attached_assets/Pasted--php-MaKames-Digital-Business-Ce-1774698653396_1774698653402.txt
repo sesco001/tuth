@@ -1,0 +1,1503 @@
+<?php
+// ============================================================
+// MaKames Digital Business Center - PHP API Router
+// ============================================================
+
+require_once __DIR__ . '/../config/db.php';
+
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
+header('Content-Type: application/json; charset=UTF-8');
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+// ─── Config ─────────────────────────────────────────────────
+
+define('CYPHERX_MANAGE_URL',  'http://164.68.109.104:5050');
+define('GIFTED_STK_URL',      'https://mpesa-stk.giftedtech.co.ke/api/payMaka.php');
+define('GIFTED_VERIFY_URL',   'https://mpesa-stk.giftedtech.co.ke/api/verify-transaction.php');
+define('OPTIMA_CRYPTO_URL',   'https://optimapaybridge.co.ke/api/v2/crypto_deposit.php');
+define('PESAPAL_KEY',         '1DRl3J940dhLLedqyXzSKoEBCdWGY8ve');
+define('PESAPAL_SECRET',      'bJTSwVMV9nGPPWrDfqNnaid2zIk=');
+define('PESAPAL_BASE',        'https://pay.pesapal.com/v3');
+define('DEPLOY_SITE_URL',     'https://deploy.makamesco-tech.co.ke');
+
+// Set these in your cPanel environment or replace below
+$OPTIMA_KEY    = getenv('OPTIMA_API_KEY')    ?: 'e0b782a1775f838e9e52bbc6207e49b2f0c7e4a03d6bd72265c20d90ff8481b5';
+$OPTIMA_SECRET = getenv('OPTIMA_API_SECRET') ?: 'bbf27739b3ccd4bd6da0f3ecdb7c6baa64842136073fa13c97c95e2fcb14f84f';
+
+// ─── Helpers ────────────────────────────────────────────────
+
+function respond(int $status, mixed $data): void {
+    http_response_code($status);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+function respondError(int $status, string $message): void {
+    respond($status, ['error' => $message]);
+}
+
+function getBody(): array {
+    $raw = file_get_contents('php://input');
+    $data = json_decode($raw, true);
+    return is_array($data) ? $data : [];
+}
+
+function hashPassword(string $password): string {
+    return hash('sha256', $password);
+}
+
+function generateReferralCode(): string {
+    return strtoupper(bin2hex(random_bytes(4)));
+}
+
+function generateToken(int $userId): string {
+    return 'token-' . $userId . '-' . bin2hex(random_bytes(8));
+}
+
+function normalizePhone(string $phone): string {
+    $cleaned = preg_replace('/\D/', '', $phone);
+    if (strlen($cleaned) === 10 && str_starts_with($cleaned, '0')) {
+        return '254' . substr($cleaned, 1);
+    }
+    return $cleaned;
+}
+
+// ── PesaPal v3 Helpers ───────────────────────────────────────
+function ppToken(): ?string {
+    $ch = curl_init(PESAPAL_BASE . '/api/Auth/RequestToken');
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => json_encode(['consumer_key' => PESAPAL_KEY, 'consumer_secret' => PESAPAL_SECRET]),
+        CURLOPT_HTTPHEADER     => ['Content-Type: application/json', 'Accept: application/json'],
+        CURLOPT_TIMEOUT        => 20,
+        CURLOPT_SSL_VERIFYPEER => true,
+    ]);
+    $body = curl_exec($ch); curl_close($ch);
+    $d = json_decode($body ?: '{}', true) ?? [];
+    return $d['token'] ?? null;
+}
+
+function ppIpnId(PDO $db, string $token): ?string {
+    $row = $db->query("SELECT setting_value FROM deploy_settings WHERE setting_key='pp_ipn_id'")->fetch();
+    if ($row) return $row['setting_value'];
+    $ch = curl_init(PESAPAL_BASE . '/api/URLSetup/RegisterIPN');
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => json_encode(['url' => DEPLOY_SITE_URL . '/api/wallet/pesapal/ipn', 'ipn_notification_type' => 'GET']),
+        CURLOPT_HTTPHEADER     => ['Content-Type: application/json', 'Accept: application/json', 'Authorization: Bearer ' . $token],
+        CURLOPT_TIMEOUT        => 20,
+    ]);
+    $body = curl_exec($ch); curl_close($ch);
+    $d    = json_decode($body ?: '{}', true) ?? [];
+    $id   = $d['ipn_id'] ?? null;
+    if ($id) $db->prepare("INSERT INTO deploy_settings (setting_key, setting_value) VALUES ('pp_ipn_id',?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)")->execute([$id]);
+    return $id;
+}
+
+function ppSubmitOrder(array $o, string $token, string $ipnId): array {
+    $payload = [
+        'id'              => $o['ref'],
+        'currency'        => 'KES',
+        'amount'          => (float)$o['amount'],
+        'description'     => $o['desc'],
+        'callback_url'    => DEPLOY_SITE_URL . '/api/wallet/pesapal/callback',
+        'redirect_mode'   => 'PARENT_WINDOW',
+        'notification_id' => $ipnId,
+        'billing_address' => [
+            'email_address' => $o['email'],
+            'phone_number'  => $o['phone'] ?? '',
+            'country_code'  => 'KE',
+            'first_name'    => $o['first_name'],
+            'last_name'     => $o['last_name'],
+            'line_1'        => 'Nairobi', 'city' => 'Nairobi', 'state' => '', 'postal_code' => '',
+        ],
+    ];
+    $ch = curl_init(PESAPAL_BASE . '/api/Transactions/SubmitOrderRequest');
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => json_encode($payload),
+        CURLOPT_HTTPHEADER     => ['Content-Type: application/json', 'Accept: application/json', 'Authorization: Bearer ' . $token],
+        CURLOPT_TIMEOUT        => 20,
+    ]);
+    $body = curl_exec($ch); curl_close($ch);
+    return json_decode($body ?: '{}', true) ?? [];
+}
+
+function ppGetStatus(string $trackingId, string $token): array {
+    $ch = curl_init(PESAPAL_BASE . '/api/Transactions/GetTransactionStatus?orderTrackingId=' . urlencode($trackingId));
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HTTPHEADER     => ['Accept: application/json', 'Authorization: Bearer ' . $token],
+        CURLOPT_TIMEOUT        => 20,
+    ]);
+    $body = curl_exec($ch); curl_close($ch);
+    return json_decode($body ?: '{}', true) ?? [];
+}
+
+function httpPost(string $url, array $data, array $headers = [], int $timeout = 80): array {
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => json_encode($data),
+        CURLOPT_HTTPHEADER     => array_merge(['Content-Type: application/json'], $headers),
+        CURLOPT_TIMEOUT        => $timeout,
+        CURLOPT_SSL_VERIFYPEER => true,
+    ]);
+    $body   = curl_exec($ch);
+    $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    $decoded = json_decode($body ?: '{}', true) ?? [];
+    return ['status' => $status, 'body' => $decoded, 'raw' => $body];
+}
+
+function extractVpsId(array $data): string {
+    return (string)(
+        $data['id'] ??
+        ($data['deployment']['id'] ?? null) ??
+        $data['container_id'] ??
+        $data['vps_id'] ??
+        'N/A'
+    );
+}
+
+function deployCypherX(string $ownerNumber, string $session): ?string {
+    $r = httpPost('https://xdigitex.space/deploy_proxy.php', [
+        'repo_url' => 'https://github.com/Dark-Xploit/CypherX',
+        'env'      => ['SESSION_ID' => $session, 'OWNER_NUMBER' => $ownerNumber],
+    ]);
+    if ($r['status'] < 200 || $r['status'] > 299) return null;
+    return extractVpsId($r['body']);
+}
+
+function deployBWM(string $botName, string $ownerNumber, string $session): ?string {
+    $url = 'http://173.249.50.158:8443/deploy?key=bwm2542026&bot_name=' . urlencode($botName);
+    $r = httpPost($url, ['bot_name' => $botName, 'owner_number' => $ownerNumber, 'session' => $session]);
+    if ($r['status'] < 200 || $r['status'] > 299) return null;
+    return extractVpsId($r['body']);
+}
+
+function deployKingMD(string $appName, string $ownerNumber, string $session, string $code = '254'): ?string {
+    $r = httpPost('http://173.249.50.158:1956/deploy', [
+        'session' => $session,
+        'dev'     => $ownerNumber,
+        'code'    => $code,
+    ], ['x-api-key: lasthope']);
+    $b = $r['body'];
+    // Returns { status:"success", bot:"254700000000", port:4001 }
+    if ($r['status'] < 200 || $r['status'] > 299 || ($b['status'] ?? '') === 'error') {
+        error_log('[KingMD] Deploy error: ' . json_encode($b));
+        return null;
+    }
+    return (string)($b['bot'] ?? $b['port'] ?? $b['id'] ?? $ownerNumber);
+}
+
+function deployAtassa(string $botName, string $session): ?string {
+    $port = rand(5001, 9999);
+    $r = httpPost('https://atassa.xcasper.site/deploy?key=atassa2026', [
+        'bot_name'   => $botName,
+        'session_id' => $session,
+        'port'       => $port,
+    ]);
+    if ($r['status'] < 200 || $r['status'] > 299) return null;
+    return extractVpsId($r['body']);
+}
+
+function deployDaveX(string $botName, string $ownerNumber, string $session): ?string {
+    $r = httpPost('http://173.249.50.158:7000/deploy', [
+        'session_id'   => $session,
+        'owner_number' => $ownerNumber,
+        'bot_name'     => $botName,
+    ], ['x-api-key: davex-mk-2026']);
+    if ($r['status'] < 200 || $r['status'] > 299) return null;
+    $d = $r['body'];
+    return (string)($d['container_name'] ?? $d['container_id'] ?? $d['id'] ?? $botName);
+}
+
+function deploySilentWolf(string $botName, string $ownerNumber, string $session): ?string {
+    $r = httpPost('http://173.249.50.158:6000/deploy', [
+        'session_id'   => $session,
+        'owner_number' => $ownerNumber,
+        'bot_name'     => $botName,
+    ], ['x-api-key: silentwolf-mk-2026']);
+    if ($r['status'] < 200 || $r['status'] > 299) return null;
+    $d = $r['body'];
+    return (string)($d['container_name'] ?? $d['container_id'] ?? $d['id'] ?? $botName);
+}
+
+function formatUser(array $u): array {
+    return [
+        'id'                  => (int)$u['id'],
+        'username'            => $u['username'],
+        'email'               => $u['email'],
+        'referralCode'        => $u['referral_code'],
+        'referredBy'          => $u['referred_by'] !== null ? (int)$u['referred_by'] : null,
+        'freeDeployDaysLeft'  => (int)$u['free_deploy_days_left'],
+        'isAdmin'             => !empty($u['is_admin']),
+        'createdAt'           => $u['created_at'],
+    ];
+}
+
+function logActivity(PDO $db, ?int $userId, string $action, ?string $details = null, ?string $ip = null): void {
+    try {
+        $stmt = $db->prepare("INSERT INTO activity_logs (user_id, action, details, ip_address) VALUES (?, ?, ?, ?)");
+        $stmt->execute([$userId, $action, $details, $ip]);
+    } catch (Exception $e) {}
+}
+
+function requireAdmin(): void {
+    $key = $_SERVER['HTTP_X_ADMIN_KEY'] ?? '';
+    if ($key !== 'makames_admin_2026') {
+        http_response_code(401);
+        echo json_encode(['error' => 'Unauthorized']);
+        exit;
+    }
+}
+
+function formatWallet(array $w): array {
+    return [
+        'id'         => (int)$w['id'],
+        'userId'     => (int)$w['user_id'],
+        'balanceMd'  => (int)$w['balance_md'],
+        'balanceKes' => (int)$w['balance_kes'],
+        'updatedAt'  => $w['updated_at'],
+    ];
+}
+
+function formatTransaction(array $t): array {
+    return [
+        'id'          => (int)$t['id'],
+        'userId'      => (int)$t['user_id'],
+        'type'        => $t['type'],
+        'amountMd'    => (int)$t['amount_md'],
+        'description' => $t['description'],
+        'createdAt'   => $t['created_at'],
+    ];
+}
+
+function formatDeployment(array $d): array {
+    return [
+        'id'               => (int)$d['id'],
+        'userId'           => (int)$d['user_id'],
+        'botTypeId'        => $d['bot_type_id'],
+        'botName'          => $d['bot_name'],
+        'status'           => $d['status'],
+        'apiKey'           => $d['api_key'],
+        'config'           => $d['config'],
+        'deployedAt'       => $d['deployed_at'],
+        'expiresAt'        => $d['expires_at'],
+        'updatedAt'        => $d['updated_at'],
+    ];
+}
+
+function formatSubmission(array $s): array {
+    return [
+        'id'             => (int)$s['id'],
+        'userId'         => $s['user_id'] ? (int)$s['user_id'] : null,
+        'submitterName'  => $s['submitter_name'],
+        'submitterEmail' => $s['submitter_email'],
+        'botName'        => $s['bot_name'],
+        'repoUrl'        => $s['repo_url'],
+        'description'    => $s['description'],
+        'pairSiteUrl'    => $s['pair_site_url'],
+        'imageUrl'       => $s['image_url'],
+        'notes'          => $s['notes'],
+        'status'         => $s['status'],
+        'adminNotes'     => $s['admin_notes'],
+        'submittedAt'    => $s['submitted_at'],
+        'reviewedAt'     => $s['reviewed_at'],
+    ];
+}
+
+// ─── Bot Types ──────────────────────────────────────────────
+
+define('DEPLOY_DAYS', 36);
+
+
+function safeBotName(string $name, int $userId): string {
+    return strtolower(preg_replace('/[^a-z0-9]/i', '', $name)) . '_' . $userId . '_' . time();
+}
+
+function getBotTypes(): array {
+    return [
+        [
+            'id'          => 'king-md',
+            'name'        => 'King MD Bot',
+            'description' => 'Specialized WhatsApp MD bot with country code support. Advanced automation, AI replies, and rock-solid group management for power users.',
+            'costMd'      => 30,
+            'deployDays'  => DEPLOY_DAYS,
+            'badge'       => 'Live VPS',
+            'apiEndpoint' => '/api/bots/king-md',
+            'features'    => ['Live VPS deployment — 36 days nonstop', 'AI-powered auto replies', 'Country code support', 'Group management', 'Media downloads', 'Admin controls'],
+            'isActive'    => true,
+            'envFields'   => [
+                ['key' => 'DEV',     'label' => 'Owner Phone Number (with country code)', 'placeholder' => 'e.g. 254712345678', 'required' => true,  'isSecret' => false],
+                ['key' => 'SESSION', 'label' => 'King MD Session String',   'placeholder' => 'KING_SESSION_HERE', 'required' => true,  'isSecret' => true,  'helpLink' => 'https://peace-hub-mcbo.onrender.com/pair'],
+                ['key' => 'COUNTRY_CODE', 'label' => 'Country Code',                          'placeholder' => 'e.g. 254',          'required' => true,  'isSecret' => false],
+            ],
+        ],
+        [
+            'id'          => 'cypher-x',
+            'name'        => 'Cypher X',
+            'description' => 'The most advanced WhatsApp bot — powered by live VPS deployment. Supports AI replies, group management, media tools, and much more.',
+            'costMd'      => 30,
+            'deployDays'  => DEPLOY_DAYS,
+            'badge'       => 'Live VPS',
+            'apiEndpoint' => '/api/bots/cypher-x',
+            'features'    => ['Live VPS deployment — 36 days nonstop', 'AI-powered auto replies', 'Group management & anti-delete', 'Media downloads & stickers', 'Custom commands', 'Multi-owner support'],
+            'isActive'    => true,
+            'envFields'   => [
+                ['key' => 'SESSION_ID',   'label' => 'WhatsApp Session ID', 'placeholder' => 'Paste your session string here...', 'required' => true,  'isSecret' => true,  'helpLink' => 'https://pair5.cypherxbot.space/'],
+                ['key' => 'OWNER_NUMBER', 'label' => 'Owner Phone Number',  'placeholder' => 'e.g. 254712345678',                 'required' => true,  'isSecret' => false],
+            ],
+        ],
+        [
+            'id'          => 'bwm-xmd-go',
+            'name'        => 'BWM-XMD-GO',
+            'description' => 'High-performance Go-based WhatsApp bot with blazing fast container deployment. Built for reliability and speed on dedicated infrastructure.',
+            'costMd'      => 50,
+            'deployDays'  => DEPLOY_DAYS,
+            'badge'       => 'Live VPS',
+            'apiEndpoint' => '/api/bots/bwm-xmd-go',
+            'features'    => ['Live VPS deployment — 36 days nonstop', 'Go-powered high performance', 'Real-time log streaming', 'Auto media handling', 'Group & sticker tools', 'Fast boot time'],
+            'isActive'    => true,
+            'envFields'   => [
+                ['key' => 'OWNER_NUMBER', 'label' => 'Owner Phone Number',  'placeholder' => 'e.g. 254710000000', 'required' => true,  'isSecret' => false],
+                ['key' => 'SESSION_ID',   'label' => 'BWM Session ID',       'placeholder' => 'BWM_SESSION_HERE',  'required' => true,  'isSecret' => true,  'helpLink' => 'https://main.bwmxmd.online/scan/'],
+            ],
+        ],
+        [
+            'id'          => 'atassa-cloud',
+            'name'        => 'Atassa Cloud',
+            'description' => 'Secure cloud-hosted WhatsApp bot with automated port allocation and encrypted deployment. Ideal for group admins and business automation.',
+            'costMd'      => 50,
+            'deployDays'  => DEPLOY_DAYS,
+            'badge'       => 'Live VPS',
+            'apiEndpoint' => '/api/bots/atassa-cloud',
+            'features'    => ['Live VPS deployment — 36 days nonstop', 'Auto port allocation', 'Encrypted secure containers', 'Live console log streaming', 'Group automation', 'Always-on uptime'],
+            'isActive'    => true,
+            'envFields'   => [
+                ['key' => 'SESSION_ID', 'label' => 'Atassa Session ID', 'placeholder' => 'Atassa~...', 'required' => true, 'isSecret' => true, 'helpLink' => 'https://session.giftedtech.co.ke/'],
+            ],
+        ],
+        [
+            'id'          => 'dave-x',
+            'name'        => 'DAVE-X',
+            'description' => 'Feature-rich WhatsApp bot by Dave Tech. AI tools, group control, media handling, and much more — deployed fresh on our VPS in seconds.',
+            'costMd'      => 30,
+            'deployDays'  => DEPLOY_DAYS,
+            'badge'       => 'Live VPS',
+            'apiEndpoint' => '/api/bots/dave-x',
+            'features'    => ['Live VPS deployment — 36 days nonstop', 'AI tools & smart auto replies', 'Full group control & moderation', 'Media downloads & sticker tools', 'Custom commands & plugins', 'Powered by Baileys (multi-device)'],
+            'isActive'    => true,
+            'envFields'   => [
+                ['key' => 'SESSION_ID',    'label' => 'DAVE-X Session ID',     'placeholder' => 'Paste your session string here...', 'required' => true,  'isSecret' => true, 'helpLink' => 'http://davexultra.zone.id/'],
+                ['key' => 'OWNER_NUMBER',  'label' => 'Owner Phone Number',     'placeholder' => 'e.g. 254712345678',                 'required' => false, 'isSecret' => false],
+            ],
+        ],
+        [
+            'id'          => 'silent-wolf',
+            'name'        => 'Silent Wolf',
+            'description' => 'Stealthy, powerful WhatsApp bot by Silent Wolf. AI chat, group management, media tools, and predator-level automation — silently always watching.',
+            'costMd'      => 30,
+            'deployDays'  => DEPLOY_DAYS,
+            'badge'       => 'Live VPS',
+            'apiEndpoint' => '/api/bots/silent-wolf',
+            'features'    => ['Live VPS deployment — 36 days nonstop', 'AI-powered auto replies', 'Group management & anti-delete', 'Media downloads & sticker tools', 'Custom commands & plugins', 'Powered by Baileys v7 (multi-device)'],
+            'isActive'    => true,
+            'envFields'   => [
+                ['key' => 'SESSION_ID',    'label' => 'Wolf Session ID',     'placeholder' => 'Paste your Wolf session here...', 'required' => true,  'isSecret' => true, 'helpLink' => 'https://7-w.vercel.app/wolf.html'],
+                ['key' => 'OWNER_NUMBER',  'label' => 'Owner Phone Number',  'placeholder' => 'e.g. 254712345678',               'required' => false, 'isSecret' => false],
+            ],
+        ],
+    ];
+}
+
+// ─── Router ─────────────────────────────────────────────────
+
+$method = $_SERVER['REQUEST_METHOD'];
+$uri    = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+$uri    = preg_replace('#^/api#', '', $uri);
+$uri    = rtrim($uri, '/') ?: '/';
+$db     = getDB();
+
+// ── PesaPal + Submissions tables auto-migration ──────────────
+try {
+    $db->exec("CREATE TABLE IF NOT EXISTS deploy_settings (
+        setting_key   VARCHAR(100) PRIMARY KEY,
+        setting_value TEXT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    $db->exec("CREATE TABLE IF NOT EXISTS pesapal_topups (
+        id          INT AUTO_INCREMENT PRIMARY KEY,
+        user_id     INT NOT NULL,
+        merchant_ref VARCHAR(120) UNIQUE NOT NULL,
+        tracking_id  VARCHAR(120),
+        amount_kes   DECIMAL(10,2) NOT NULL,
+        amount_md    INT NOT NULL,
+        status       ENUM('pending','paid','failed') DEFAULT 'pending',
+        pay_method   VARCHAR(80),
+        email        VARCHAR(255),
+        created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    $db->exec("CREATE TABLE IF NOT EXISTS bot_submissions (
+        id              INT AUTO_INCREMENT PRIMARY KEY,
+        user_id         INT,
+        submitter_name  VARCHAR(255),
+        submitter_email VARCHAR(255),
+        bot_name        VARCHAR(255) NOT NULL,
+        repo_url        VARCHAR(1000) NOT NULL,
+        description     TEXT NOT NULL,
+        pair_site_url   VARCHAR(1000) NOT NULL,
+        image_url       VARCHAR(1000),
+        notes           TEXT,
+        status          ENUM('pending','approved','rejected') DEFAULT 'pending',
+        admin_notes     TEXT,
+        submitted_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        reviewed_at     TIMESTAMP NULL DEFAULT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+} catch (Exception $e) {}
+
+// ── Health ──────────────────────────────────────────────────
+
+if ($uri === '/healthz' && $method === 'GET') {
+    respond(200, ['status' => 'ok']);
+}
+
+// ── POST /users/register ────────────────────────────────────
+
+if ($uri === '/users/register' && $method === 'POST') {
+    $body         = getBody();
+    $username     = trim($body['username'] ?? '');
+    $email        = trim($body['email'] ?? '');
+    $password     = $body['password'] ?? '';
+    $referralCode = $body['referralCode'] ?? null;
+
+    if (!$username || !$email || !$password) respondError(400, 'username, email and password are required');
+
+    $stmt = $db->prepare('SELECT id FROM users WHERE email = ?');
+    $stmt->execute([$email]);
+    if ($stmt->fetch()) respondError(400, 'Email already registered');
+
+    $stmt = $db->prepare('SELECT id FROM users WHERE username = ?');
+    $stmt->execute([$username]);
+    if ($stmt->fetch()) respondError(400, 'Username already taken');
+
+    $referredBy = null;
+    if ($referralCode) {
+        $stmt = $db->prepare('SELECT id FROM users WHERE referral_code = ?');
+        $stmt->execute([$referralCode]);
+        $referrer = $stmt->fetch();
+        if ($referrer) $referredBy = (int)$referrer['id'];
+    }
+
+    $myCode       = generateReferralCode();
+    $passwordHash = hashPassword($password);
+
+    $stmt = $db->prepare('INSERT INTO users (username, email, password_hash, referral_code, referred_by, free_deploy_days_left) VALUES (?, ?, ?, ?, ?, 0)');
+    $stmt->execute([$username, $email, $passwordHash, $myCode, $referredBy]);
+    $userId = (int)$db->lastInsertId();
+
+    $stmt = $db->prepare('INSERT INTO wallets (user_id, balance_md, balance_kes) VALUES (?, 0, 0)');
+    $stmt->execute([$userId]);
+
+    if ($referredBy) {
+        $stmt = $db->prepare('INSERT INTO referrals (referrer_id, referred_user_id) VALUES (?, ?)');
+        $stmt->execute([$referredBy, $userId]);
+
+        $stmt = $db->prepare('SELECT COUNT(*) AS cnt FROM referrals WHERE referrer_id = ?');
+        $stmt->execute([$referredBy]);
+        $total = (int)$stmt->fetch()['cnt'];
+        if ($total % 5 === 0) {
+            $stmt = $db->prepare('UPDATE users SET free_deploy_days_left = 3 WHERE id = ?');
+            $stmt->execute([$referredBy]);
+        }
+    }
+
+    $stmt = $db->prepare('SELECT * FROM users WHERE id = ?');
+    $stmt->execute([$userId]);
+    respond(201, formatUser($stmt->fetch()));
+}
+
+// ── POST /users/login ───────────────────────────────────────
+
+if ($uri === '/users/login' && $method === 'POST') {
+    $body  = getBody();
+    $email = trim($body['email'] ?? '');
+    $pass  = $body['password'] ?? '';
+
+    if (!$email || !$pass) respondError(400, 'email and password are required');
+
+    $stmt = $db->prepare('SELECT * FROM users WHERE email = ?');
+    $stmt->execute([$email]);
+    $user = $stmt->fetch();
+
+    if (!$user || $user['password_hash'] !== hashPassword($pass)) respondError(401, 'Invalid email or password');
+
+    logActivity($db, (int)$user['id'], 'login', "User logged in: {$user['username']}", $_SERVER['REMOTE_ADDR'] ?? null);
+
+    $isAdmin = !empty($user['is_admin']);
+    respond(200, [
+        'user'    => formatUser($user),
+        'token'   => generateToken((int)$user['id']),
+        'isAdmin' => $isAdmin,
+    ]);
+}
+
+// ── GET /users/{userId} ─────────────────────────────────────
+
+if (preg_match('#^/users/(\d+)$#', $uri, $m) && $method === 'GET') {
+    $userId = (int)$m[1];
+    $stmt   = $db->prepare('SELECT * FROM users WHERE id = ?');
+    $stmt->execute([$userId]);
+    $user = $stmt->fetch();
+    if (!$user) respondError(404, 'User not found');
+    respond(200, formatUser($user));
+}
+
+// ── GET /wallet/{userId} ────────────────────────────────────
+
+if (preg_match('#^/wallet/(\d+)$#', $uri, $m) && $method === 'GET') {
+    $userId = (int)$m[1];
+    $stmt   = $db->prepare('SELECT * FROM wallets WHERE user_id = ?');
+    $stmt->execute([$userId]);
+    $wallet = $stmt->fetch();
+    if (!$wallet) respondError(404, 'Wallet not found');
+    respond(200, formatWallet($wallet));
+}
+
+// ── POST /wallet/{userId}/stk-push (GiftedTech M-Pesa) ──────
+
+if (preg_match('#^/wallet/(\d+)/stk-push$#', $uri, $m) && $method === 'POST') {
+    $userId = (int)$m[1];
+    $body   = getBody();
+    $phone  = trim($body['phone'] ?? '');
+    $amount = (int)($body['amount'] ?? 0);
+
+    if (!$phone || $amount < 1) respondError(400, 'Phone number and amount are required.');
+
+    $normalPhone = normalizePhone($phone);
+    if (!str_starts_with($normalPhone, '254') || strlen($normalPhone) !== 12) {
+        respondError(400, 'Enter a valid Safaricom number (e.g. 0712345678).');
+    }
+
+    $ch = curl_init(GIFTED_STK_URL);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => json_encode(['phoneNumber' => $normalPhone, 'amount' => (string)$amount]),
+        CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
+        CURLOPT_TIMEOUT        => 30,
+        CURLOPT_SSL_VERIFYPEER => true,
+    ]);
+    $raw = curl_exec($ch);
+    curl_close($ch);
+
+    $data = json_decode($raw ?: '{}', true) ?? [];
+
+    if (!($data['success'] ?? false) || empty($data['CheckoutRequestID'])) {
+        respondError(400, $data['message'] ?? 'STK push failed. Please try again.');
+    }
+
+    respond(200, [
+        'success'           => true,
+        'checkoutRequestId' => $data['CheckoutRequestID'],
+        'message'           => 'STK push sent. Enter your M-Pesa PIN to complete payment.',
+    ]);
+}
+
+// ── POST /wallet/stk-status (GiftedTech verify + auto-credit) ─
+
+if ($uri === '/wallet/stk-status' && $method === 'POST') {
+    global $db;
+    $body              = getBody();
+    $checkoutRequestId = $body['checkoutRequestId'] ?? $body['checkout_request_id'] ?? '';
+    $userId            = (int)($body['userId'] ?? 0);
+    $amount            = (int)($body['amount'] ?? 0);
+
+    if (!$checkoutRequestId) respondError(400, 'checkoutRequestId is required');
+
+    $ch = curl_init(GIFTED_VERIFY_URL);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => json_encode(['checkoutRequestId' => $checkoutRequestId]),
+        CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
+        CURLOPT_TIMEOUT        => 15,
+        CURLOPT_SSL_VERIFYPEER => true,
+    ]);
+    $raw = curl_exec($ch);
+    curl_close($ch);
+
+    $data        = json_decode($raw ?: '{}', true) ?? [];
+    $status      = strtolower($data['status'] ?? 'pending');
+    $resultDesc  = $data['data']['ResultDesc'] ?? '';
+    $receiptCode = $data['data']['MpesaReceiptNumber'] ?? '';
+    $paidAmount  = (int)($data['data']['Amount'] ?? $amount);
+
+    // Only credit on EXACT 'completed' — never credit on 'cancelled', 'failed', or anything else
+    $isCompleted = $status === 'completed';
+    $isFailed    = $status === 'failed' || $status === 'cancelled' || $status === 'canceled';
+    $promoCode   = trim($body['promoCode'] ?? '');
+
+    if ($isCompleted) {
+        $paidKes   = $paidAmount > 0 ? $paidAmount : $amount;
+        $creditAmt = $paidKes;
+        $isPromo   = false;
+
+        // STARTER1000 promo: pay KES 250 → receive 1000 MDs
+        if ($promoCode === 'STARTER1000' && $paidKes === 250) {
+            $creditAmt = 1000;
+            $isPromo   = true;
+        }
+
+        if ($userId > 0 && $creditAmt > 0) {
+            $stmt = $db->prepare('SELECT id FROM wallets WHERE user_id = ?');
+            $stmt->execute([$userId]);
+            if ($stmt->fetch()) {
+                $stmt = $db->prepare('UPDATE wallets SET balance_md = balance_md + ?, balance_kes = balance_kes + ? WHERE user_id = ?');
+                $stmt->execute([$creditAmt, $paidKes, $userId]);
+                if ($isPromo) {
+                    $desc = $receiptCode
+                        ? "Starter Bundle 1,000 MDs — Paid KES 250 (Code: $receiptCode)"
+                        : "Starter Bundle 1,000 MDs — Paid KES 250";
+                } else {
+                    $desc = $receiptCode ? "M-Pesa top-up: $paidKes KES — Code: $receiptCode" : "M-Pesa top-up: $paidKes KES";
+                }
+                $stmt = $db->prepare('INSERT INTO transactions (user_id, type, amount_md, description) VALUES (?, "topup", ?, ?)');
+                $stmt->execute([$userId, $creditAmt, $desc]);
+            }
+        }
+        respond(200, ['status' => 'completed', 'amount' => $creditAmt, 'transactionCode' => $receiptCode, 'resultDesc' => $resultDesc]);
+    }
+
+    if ($isFailed) {
+        respond(200, ['status' => 'failed', 'message' => $resultDesc ?: 'Payment was cancelled or not completed.']);
+    }
+
+    respond(200, ['status' => 'pending']);
+}
+
+// ── POST /wallet/{userId}/crypto-checkout (OptimaPay USDT) ───
+
+if (preg_match('#^/wallet/(\d+)/crypto-checkout$#', $uri, $m) && $method === 'POST') {
+    global $OPTIMA_KEY, $OPTIMA_SECRET;
+    $userId    = (int)$m[1];
+    $body      = getBody();
+    $amountUsd = round((float)($body['amountUsd'] ?? 0), 2);
+
+    if ($amountUsd < 1) respondError(400, 'Minimum $1 USD required.');
+
+    $payload = json_encode([
+        'amount'             => $amountUsd,
+        'order_id'           => 'TXN_' . $userId . '_' . time(),
+        'payment_account_id' => 14,
+    ]);
+
+    $ch = curl_init(OPTIMA_CRYPTO_URL);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => $payload,
+        CURLOPT_HTTPHEADER     => [
+            'Content-Type: application/json',
+            'X-API-KEY: '    . $OPTIMA_KEY,
+            'X-API-SECRET: ' . $OPTIMA_SECRET,
+        ],
+        CURLOPT_TIMEOUT        => 25,
+        CURLOPT_SSL_VERIFYPEER => true,
+    ]);
+    $raw      = curl_exec($ch);
+    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlErr  = curl_error($ch);
+    curl_close($ch);
+
+    if ($curlErr) respondError(500, "Gateway connection error: $curlErr");
+
+    $data = [];
+    if ($raw) $data = json_decode($raw, true) ?? [];
+
+    if (($data['success'] ?? false) === true && !empty($data['checkout_url'])) {
+        respond(200, ['success' => true, 'checkoutUrl' => $data['checkout_url']]);
+    }
+
+    $errMsg = $data['message'] ?? $data['error']
+        ?? ($httpCode === 500
+            ? 'Crypto gateway error (HTTP 500). Verify your OptimaPay API credentials are correct and the account is active.'
+            : "OptimaPay error (HTTP $httpCode)");
+    respondError(400, $errMsg);
+}
+
+// ── POST /wallet/{userId}/pesapal/initiate ───────────────────
+// Initiates a PesaPal card/mobile payment; returns redirect URL
+
+if (preg_match('#^/wallet/(\d+)/pesapal/initiate$#', $uri, $m) && $method === 'POST') {
+    $userId  = (int)$m[1];
+    $body    = getBody();
+    $amtKes  = round((float)($body['amountKes'] ?? 0), 2);
+    $email   = trim($body['email'] ?? '');
+    $phone   = normalizePhone(trim($body['phone'] ?? ''));
+    $firstName = trim($body['firstName'] ?? 'Customer');
+    $lastName  = trim($body['lastName']  ?? 'User');
+
+    if ($amtKes < 10) respondError(400, 'Minimum amount is KES 10.');
+    if (!$email)      respondError(400, 'Email is required for PesaPal.');
+
+    $stmt = $db->prepare('SELECT * FROM wallets WHERE user_id = ?');
+    $stmt->execute([$userId]);
+    if (!$stmt->fetch()) respondError(404, 'Wallet not found');
+
+    $token = ppToken();
+    if (!$token) respondError(502, 'PesaPal auth failed. Please try again.');
+
+    $ipnId = ppIpnId($db, $token);
+    if (!$ipnId) respondError(502, 'PesaPal IPN registration failed.');
+
+    $merchantRef = 'PP-' . $userId . '-' . strtoupper(bin2hex(random_bytes(5))) . '-' . time();
+    $amtMd       = (int)ceil($amtKes);
+
+    $res = ppSubmitOrder([
+        'ref'        => $merchantRef,
+        'amount'     => $amtKes,
+        'desc'       => "MaKames wallet top-up: KES $amtKes",
+        'email'      => $email,
+        'phone'      => $phone,
+        'first_name' => $firstName,
+        'last_name'  => $lastName,
+    ], $token, $ipnId);
+
+    if (empty($res['redirect_url']) || !empty($res['error']['message'])) {
+        $err = $res['error']['message'] ?? 'PesaPal order submission failed.';
+        respondError(502, $err);
+    }
+
+    $db->prepare("INSERT INTO pesapal_topups (user_id, merchant_ref, tracking_id, amount_kes, amount_md, email, status)
+                  VALUES (?,?,?,?,?,?,'pending')")
+       ->execute([$userId, $merchantRef, $res['order_tracking_id'] ?? null, $amtKes, $amtMd, $email]);
+
+    respond(200, [
+        'redirectUrl'  => $res['redirect_url'],
+        'merchantRef'  => $merchantRef,
+        'trackingId'   => $res['order_tracking_id'] ?? null,
+    ]);
+}
+
+// ── GET /wallet/pesapal/callback ─────────────────────────────
+// PesaPal redirects user here after payment
+
+if ($uri === '/wallet/pesapal/callback' && $method === 'GET') {
+    $trackingId  = $_GET['OrderTrackingId'] ?? '';
+    $merchantRef = $_GET['OrderMerchantReference'] ?? '';
+
+    $row = null;
+    if ($merchantRef) {
+        $stmt = $db->prepare("SELECT * FROM pesapal_topups WHERE merchant_ref=? LIMIT 1");
+        $stmt->execute([$merchantRef]);
+        $row = $stmt->fetch();
+    }
+
+    if ($row && $trackingId) {
+        $token = ppToken();
+        if ($token) {
+            $status    = ppGetStatus($trackingId, $token);
+            $statusCode = (int)($status['status_code'] ?? 0);
+            $payMethod  = $status['payment_method'] ?? '';
+            if ($statusCode === 1 && $row['status'] === 'pending') {
+                $db->prepare("UPDATE pesapal_topups SET status='paid', tracking_id=?, pay_method=?, updated_at=NOW() WHERE id=?")->execute([$trackingId, $payMethod, $row['id']]);
+                $db->prepare("UPDATE wallets SET balance_md=balance_md+?, balance_kes=balance_kes+? WHERE user_id=?")->execute([$row['amount_md'], $row['amount_kes'], $row['user_id']]);
+                $db->prepare("INSERT INTO transactions (user_id, type, amount_md, description) VALUES (?, 'topup', ?, ?)")->execute([$row['user_id'], $row['amount_md'], "PesaPal top-up KES {$row['amount_kes']} via $payMethod"]);
+            }
+        }
+        // Redirect to wallet page with status
+        header('Location: ' . DEPLOY_SITE_URL . '/#/wallet?pp=1&ref=' . urlencode($merchantRef));
+        exit;
+    }
+    header('Location: ' . DEPLOY_SITE_URL . '/#/wallet?pp=error');
+    exit;
+}
+
+// ── GET /wallet/pesapal/ipn ──────────────────────────────────
+// PesaPal IPN: confirm and credit wallet
+
+if ($uri === '/wallet/pesapal/ipn' && $method === 'GET') {
+    $trackingId  = $_GET['orderTrackingId'] ?? '';
+    $merchantRef = $_GET['orderMerchantReference'] ?? '';
+
+    if (!$trackingId) { http_response_code(400); echo 'Missing trackingId'; exit; }
+
+    $token = ppToken();
+    if (!$token) { http_response_code(500); echo 'Token failed'; exit; }
+
+    $status     = ppGetStatus($trackingId, $token);
+    $statusCode = (int)($status['status_code'] ?? 0);
+    $payMethod  = $status['payment_method'] ?? '';
+
+    if ($merchantRef) {
+        $stmt = $db->prepare("SELECT * FROM pesapal_topups WHERE merchant_ref=? LIMIT 1");
+        $stmt->execute([$merchantRef]);
+        $row = $stmt->fetch();
+        if ($row && $statusCode === 1 && $row['status'] === 'pending') {
+            $db->prepare("UPDATE pesapal_topups SET status='paid', tracking_id=?, pay_method=?, updated_at=NOW() WHERE id=?")->execute([$trackingId, $payMethod, $row['id']]);
+            $db->prepare("UPDATE wallets SET balance_md=balance_md+?, balance_kes=balance_kes+? WHERE user_id=?")->execute([$row['amount_md'], $row['amount_kes'], $row['user_id']]);
+            $db->prepare("INSERT INTO transactions (user_id, type, amount_md, description) VALUES (?, 'topup', ?, ?)")->execute([$row['user_id'], $row['amount_md'], "PesaPal top-up KES {$row['amount_kes']} via $payMethod"]);
+        }
+    }
+    http_response_code(200);
+    echo 'OK';
+    exit;
+}
+
+// ── POST /wallet/{userId}/topup (manual/card/international) ─
+
+if (preg_match('#^/wallet/(\d+)/topup$#', $uri, $m) && $method === 'POST') {
+    $userId        = (int)$m[1];
+    $body          = getBody();
+    $amountKes     = (int)($body['amountKes'] ?? 0);
+    $paymentMethod = $body['paymentMethod'] ?? '';
+
+    if ($amountKes <= 0) respondError(400, 'amountKes must be positive');
+    if (!$paymentMethod) respondError(400, 'paymentMethod is required');
+
+    $amountMd = $amountKes;
+
+    $stmt = $db->prepare('SELECT * FROM wallets WHERE user_id = ?');
+    $stmt->execute([$userId]);
+    $wallet = $stmt->fetch();
+    if (!$wallet) respondError(404, 'Wallet not found');
+
+    $stmt = $db->prepare('UPDATE wallets SET balance_md = balance_md + ?, balance_kes = balance_kes + ? WHERE user_id = ?');
+    $stmt->execute([$amountMd, $amountKes, $userId]);
+
+    $stmt = $db->prepare('INSERT INTO transactions (user_id, type, amount_md, description) VALUES (?, "topup", ?, ?)');
+    $stmt->execute([$userId, $amountMd, "Top-up via $paymentMethod: $amountKes KES"]);
+
+    $stmt = $db->prepare('SELECT * FROM wallets WHERE user_id = ?');
+    $stmt->execute([$userId]);
+    respond(200, formatWallet($stmt->fetch()));
+}
+
+// ── GET /wallet/{userId}/transactions ───────────────────────
+
+if (preg_match('#^/wallet/(\d+)/transactions$#', $uri, $m) && $method === 'GET') {
+    $userId = (int)$m[1];
+    $stmt   = $db->prepare('SELECT * FROM transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 50');
+    $stmt->execute([$userId]);
+    respond(200, array_map('formatTransaction', $stmt->fetchAll()));
+}
+
+// ── GET /bots ───────────────────────────────────────────────
+
+if ($uri === '/bots' && $method === 'GET') {
+    respond(200, getBotTypes());
+}
+
+// ── GET /bots/deployments ───────────────────────────────────
+
+if ($uri === '/bots/deployments' && $method === 'GET') {
+    $userId = (int)($_GET['userId'] ?? 0);
+    if (!$userId) respondError(400, 'userId is required');
+    $stmt = $db->prepare('SELECT * FROM bot_deployments WHERE user_id = ?');
+    $stmt->execute([$userId]);
+    respond(200, array_map('formatDeployment', $stmt->fetchAll()));
+}
+
+// ── POST /bots/deployments ──────────────────────────────────
+
+if ($uri === '/bots/deployments' && $method === 'POST') {
+    $body              = getBody();
+    $userId            = (int)($body['userId'] ?? 0);
+    $botTypeId         = $body['botTypeId'] ?? '';
+    $botName           = trim($body['botName'] ?? '');
+    $apiKey            = $body['apiKey'] ?? null;
+    $config            = $body['config'] ?? null;
+    $useFreeDeployment = (bool)($body['useFreeDeployment'] ?? false);
+
+    if (!$userId || !$botTypeId || !$botName) respondError(400, 'userId, botTypeId and botName are required');
+
+    $botTypes = getBotTypes();
+    $botType  = null;
+    foreach ($botTypes as $bt) {
+        if ($bt['id'] === $botTypeId) { $botType = $bt; break; }
+    }
+    if (!$botType)            respondError(400, 'Bot type not found');
+    if (!$botType['isActive']) respondError(400, 'This bot is not yet available');
+
+    $stmt = $db->prepare('SELECT * FROM users WHERE id = ?');
+    $stmt->execute([$userId]);
+    $user = $stmt->fetch();
+    if (!$user) respondError(404, 'User not found');
+
+    $isFreeDeployment = false;
+    // All deployments always expire in 36 days
+    $expiresAt = date('Y-m-d H:i:s', strtotime('+' . DEPLOY_DAYS . ' days'));
+
+    if ($useFreeDeployment && (int)$user['free_deploy_days_left'] > 0) {
+        $isFreeDeployment = true;
+        $stmt = $db->prepare('UPDATE users SET free_deploy_days_left = 0 WHERE id = ?');
+        $stmt->execute([$userId]);
+    } else {
+        $stmt = $db->prepare('SELECT * FROM wallets WHERE user_id = ?');
+        $stmt->execute([$userId]);
+        $wallet = $stmt->fetch();
+        if (!$wallet) respondError(400, 'Wallet not found');
+
+        $balance = (int)$wallet['balance_md'];
+        $cost    = (int)$botType['costMd'];
+        if ($balance < $cost) respondError(400, "Insufficient balance. Need $cost MD, have $balance MD.");
+
+        $stmt = $db->prepare('UPDATE wallets SET balance_md = balance_md - ?, balance_kes = balance_kes - ? WHERE user_id = ?');
+        $stmt->execute([$cost, $cost, $userId]);
+
+        $stmt = $db->prepare('INSERT INTO transactions (user_id, type, amount_md, description) VALUES (?, "deduction", ?, ?)');
+        $stmt->execute([$userId, -$cost, "Bot deployment: $botName ({$botType['name']}) — " . DEPLOY_DAYS . " days"]);
+    }
+
+    // Deploy to live VPS based on bot type
+    $deployStatus    = 'running';
+    $externalBotId   = null;
+
+    $parsedConfig = [];
+    if ($config) { $tmp = json_decode($config, true); if (is_array($tmp)) $parsedConfig = $tmp; }
+
+    $bn  = safeBotName($botName, $userId);
+    $own = $parsedConfig['OWNER_NUMBER'] ?? '';
+    $sid = $parsedConfig['SESSION_ID']   ?? '';
+    $cc  = $parsedConfig['COUNTRY_CODE'] ?? '254';
+
+    // King MD uses DEV + SESSION as field keys (matching Digitex API names)
+    $kingDev = $parsedConfig['DEV']     ?? $own;
+    $kingSid = $parsedConfig['SESSION'] ?? $sid;
+
+    if ($botTypeId === 'cypher-x') {
+        $vpsId = deployCypherX($own, $sid);
+        if ($vpsId) { $externalBotId = $vpsId; } else { $deployStatus = 'pending'; }
+
+    } elseif ($botTypeId === 'king-md') {
+        $vpsId = deployKingMD($bn, $kingDev, $kingSid, $cc);
+        if ($vpsId) { $externalBotId = $vpsId; } else { $deployStatus = 'pending'; }
+
+    } elseif ($botTypeId === 'bwm-xmd-go') {
+        $vpsId = deployBWM($bn, $own, $sid);
+        if ($vpsId) { $externalBotId = $vpsId; } else { $deployStatus = 'pending'; }
+
+    } elseif ($botTypeId === 'atassa-cloud') {
+        $vpsId = deployAtassa($bn, $sid);
+        if ($vpsId) { $externalBotId = $vpsId; } else { $deployStatus = 'pending'; }
+
+    } elseif ($botTypeId === 'dave-x') {
+        $vpsId = deployDaveX($bn, $own, $sid);
+        if ($vpsId) { $externalBotId = $vpsId; } else { $deployStatus = 'pending'; }
+
+    } elseif ($botTypeId === 'silent-wolf') {
+        $vpsId = deploySilentWolf($bn, $own, $sid);
+        if ($vpsId) { $externalBotId = $vpsId; } else { $deployStatus = 'pending'; }
+    }
+
+    $finalApiKey = $externalBotId ?? $apiKey;
+
+    $stmt = $db->prepare('INSERT INTO bot_deployments (user_id, bot_type_id, bot_name, status, api_key, config, is_free_deployment, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    $stmt->execute([$userId, $botTypeId, $botName, $deployStatus, $finalApiKey, $config, $isFreeDeployment ? 1 : 0, $expiresAt]);
+    $deploymentId = (int)$db->lastInsertId();
+
+    $stmt = $db->prepare('SELECT * FROM bot_deployments WHERE id = ?');
+    $stmt->execute([$deploymentId]);
+    respond(201, formatDeployment($stmt->fetch()));
+}
+
+// ── GET /bots/deployments/{id} ──────────────────────────────
+
+if (preg_match('#^/bots/deployments/(\d+)$#', $uri, $m) && $method === 'GET') {
+    $id   = (int)$m[1];
+    $stmt = $db->prepare('SELECT * FROM bot_deployments WHERE id = ?');
+    $stmt->execute([$id]);
+    $row = $stmt->fetch();
+    if (!$row) respondError(404, 'Deployment not found');
+    respond(200, formatDeployment($row));
+}
+
+// ── PATCH /bots/deployments/{id} ────────────────────────────
+
+if (preg_match('#^/bots/deployments/(\d+)$#', $uri, $m) && $method === 'PATCH') {
+    $id   = (int)$m[1];
+    $body = getBody();
+
+    $sets = []; $params = [];
+    if (isset($body['botName']) && $body['botName'] !== null) { $sets[] = 'bot_name = ?'; $params[] = $body['botName']; }
+    if (array_key_exists('apiKey', $body))                    { $sets[] = 'api_key = ?';  $params[] = $body['apiKey']; }
+    if (array_key_exists('config', $body))                    { $sets[] = 'config = ?';   $params[] = $body['config']; }
+    if (isset($body['status']) && in_array($body['status'], ['running', 'stopped'], true)) {
+        $sets[] = 'status = ?'; $params[] = $body['status'];
+    }
+
+    if (empty($sets)) respondError(400, 'No fields to update');
+
+    $params[] = $id;
+    $stmt     = $db->prepare('UPDATE bot_deployments SET ' . implode(', ', $sets) . ' WHERE id = ?');
+    $stmt->execute($params);
+    if ($stmt->rowCount() === 0) respondError(404, 'Deployment not found');
+
+    $stmt = $db->prepare('SELECT * FROM bot_deployments WHERE id = ?');
+    $stmt->execute([$id]);
+    respond(200, formatDeployment($stmt->fetch()));
+}
+
+// ── DELETE /bots/deployments/{id} ───────────────────────────
+
+if (preg_match('#^/bots/deployments/(\d+)$#', $uri, $m) && $method === 'DELETE') {
+    $id   = (int)$m[1];
+
+    // If CypherX, call management API to stop/delete on VPS
+    $stmt = $db->prepare('SELECT * FROM bot_deployments WHERE id = ?');
+    $stmt->execute([$id]);
+    $dep = $stmt->fetch();
+    if ($dep && $dep['bot_type_id'] === 'cypher-x' && $dep['api_key']) {
+        manageCypherX('delete', $dep['api_key']);
+    }
+
+    $stmt = $db->prepare('DELETE FROM bot_deployments WHERE id = ?');
+    $stmt->execute([$id]);
+    if ($stmt->rowCount() === 0) respondError(404, 'Deployment not found');
+    http_response_code(204);
+    exit;
+}
+
+// ── GET /bots/deployments/{id}/status ───────────────────────
+
+if (preg_match('#^/bots/deployments/(\d+)/status$#', $uri, $m) && $method === 'GET') {
+    $id   = (int)$m[1];
+    $stmt = $db->prepare('SELECT * FROM bot_deployments WHERE id = ?');
+    $stmt->execute([$id]);
+    $dep = $stmt->fetch();
+    if (!$dep) respondError(404, 'Deployment not found');
+
+    if (!$dep['api_key']) {
+        respond(200, ['vps_id' => null, 'status' => $dep['status'], 'message' => 'Bot not yet deployed on VPS']);
+    }
+
+    // Return current DB status (each bot has its own provider endpoint — no unified status API)
+    respond(200, ['vps_id' => $dep['api_key'], 'status' => $dep['status'], 'bot_type' => $dep['bot_type_id']]);
+}
+
+// ── GET /bots/deployments/{id}/logs ─────────────────────────
+
+if (preg_match('#^/bots/deployments/(\d+)/logs$#', $uri, $m) && $method === 'GET') {
+    $id   = (int)$m[1];
+    $stmt = $db->prepare('SELECT * FROM bot_deployments WHERE id = ?');
+    $stmt->execute([$id]);
+    $dep = $stmt->fetch();
+    if (!$dep) respondError(404, 'Deployment not found');
+
+    if (!$dep['api_key']) {
+        respond(200, ['vps_id' => null, 'logs' => '', 'message' => 'Bot not yet deployed — no VPS logs available']);
+    }
+
+    // Logs not available via unified endpoint — each bot uses its own provider
+    respond(200, ['vps_id' => $dep['api_key'], 'logs' => '', 'message' => 'Log retrieval not supported for this bot type']);
+}
+
+// ── POST /bots/deployments/{id}/restart ─────────────────────
+
+if (preg_match('#^/bots/deployments/(\d+)/restart$#', $uri, $m) && $method === 'POST') {
+    $id   = (int)$m[1];
+
+    $stmt = $db->prepare('SELECT * FROM bot_deployments WHERE id = ?');
+    $stmt->execute([$id]);
+    $dep = $stmt->fetch();
+    if (!$dep) respondError(404, 'Deployment not found');
+
+    if ($dep['bot_type_id'] === 'cypher-x' && $dep['api_key']) {
+        manageCypherX('restart', $dep['api_key']);
+    }
+
+    $stmt = $db->prepare("UPDATE bot_deployments SET status = 'running' WHERE id = ?");
+    $stmt->execute([$id]);
+
+    $stmt = $db->prepare('SELECT * FROM bot_deployments WHERE id = ?');
+    $stmt->execute([$id]);
+    respond(200, formatDeployment($stmt->fetch()));
+}
+
+// ── POST /bots/submissions ──────────────────────────────────
+// Developer submits a new bot for review
+
+if ($uri === '/bots/submissions' && $method === 'POST') {
+    $body = getBody();
+    $botName    = trim($body['botName']    ?? '');
+    $repoUrl    = trim($body['repoUrl']    ?? '');
+    $description= trim($body['description']?? '');
+    $pairUrl    = trim($body['pairSiteUrl']?? '');
+    $imageUrl   = trim($body['imageUrl']   ?? '');
+    $notes      = trim($body['notes']      ?? '');
+    $userId     = isset($body['userId'])   ? (int)$body['userId'] : null;
+    $subName    = trim($body['submitterName']  ?? '');
+    $subEmail   = trim($body['submitterEmail'] ?? '');
+
+    if (!$botName)    respondError(400, 'botName is required');
+    if (!$repoUrl)    respondError(400, 'repoUrl is required');
+    if (!$description)respondError(400, 'description is required');
+
+    if ($userId) {
+        $stmt = $db->prepare('SELECT username, email FROM users WHERE id = ?');
+        $stmt->execute([$userId]);
+        $u = $stmt->fetch();
+        if ($u) { $subName = $subName ?: $u['username']; $subEmail = $subEmail ?: $u['email']; }
+    }
+
+    $stmt = $db->prepare("INSERT INTO bot_submissions (user_id, submitter_name, submitter_email, bot_name, repo_url, description, pair_site_url, image_url, notes, status)
+                          VALUES (?,?,?,?,?,?,?,?,?,'pending')");
+    $stmt->execute([$userId ?: null, $subName, $subEmail, $botName, $repoUrl, $description, $pairUrl, $imageUrl ?: null, $notes ?: null]);
+    $newId = (int)$db->lastInsertId();
+
+    $stmt = $db->prepare('SELECT * FROM bot_submissions WHERE id = ?');
+    $stmt->execute([$newId]);
+    $row = $stmt->fetch();
+    respond(201, formatSubmission($row));
+}
+
+// ── GET /bots/submissions ────────────────────────────────────
+// Admin: list all submissions
+
+if ($uri === '/bots/submissions' && $method === 'GET') {
+    $adminKey = $_SERVER['HTTP_X_ADMIN_KEY'] ?? '';
+    if ($adminKey !== 'makames_admin_2026') respondError(403, 'Forbidden');
+
+    $status = $_GET['status'] ?? null;
+    if ($status && in_array($status, ['pending','approved','rejected'], true)) {
+        $stmt = $db->prepare('SELECT * FROM bot_submissions WHERE status = ? ORDER BY submitted_at DESC');
+        $stmt->execute([$status]);
+    } else {
+        $stmt = $db->query('SELECT * FROM bot_submissions ORDER BY submitted_at DESC');
+    }
+    respond(200, array_map('formatSubmission', $stmt->fetchAll()));
+}
+
+// ── GET /bots/submissions/mine ───────────────────────────────
+// User: list their own submissions
+
+if ($uri === '/bots/submissions/mine' && $method === 'GET') {
+    $userId = isset($_GET['userId']) ? (int)$_GET['userId'] : 0;
+    if (!$userId) respondError(400, 'userId is required');
+    $stmt = $db->prepare('SELECT * FROM bot_submissions WHERE user_id = ? ORDER BY submitted_at DESC');
+    $stmt->execute([$userId]);
+    respond(200, array_map('formatSubmission', $stmt->fetchAll()));
+}
+
+// ── PATCH /bots/submissions/{id}/approve ────────────────────
+
+if (preg_match('#^/bots/submissions/(\d+)/approve$#', $uri, $m) && $method === 'PATCH') {
+    $adminKey = $_SERVER['HTTP_X_ADMIN_KEY'] ?? '';
+    if ($adminKey !== 'makames_admin_2026') respondError(403, 'Forbidden');
+
+    $id    = (int)$m[1];
+    $body  = getBody();
+    $notes = trim($body['adminNotes'] ?? '');
+
+    $stmt = $db->prepare("UPDATE bot_submissions SET status='approved', admin_notes=?, reviewed_at=NOW() WHERE id=?");
+    $stmt->execute([$notes ?: null, $id]);
+    if ($stmt->rowCount() === 0) respondError(404, 'Submission not found');
+
+    $stmt = $db->prepare('SELECT * FROM bot_submissions WHERE id = ?');
+    $stmt->execute([$id]);
+    respond(200, formatSubmission($stmt->fetch()));
+}
+
+// ── PATCH /bots/submissions/{id}/reject ─────────────────────
+
+if (preg_match('#^/bots/submissions/(\d+)/reject$#', $uri, $m) && $method === 'PATCH') {
+    $adminKey = $_SERVER['HTTP_X_ADMIN_KEY'] ?? '';
+    if ($adminKey !== 'makames_admin_2026') respondError(403, 'Forbidden');
+
+    $id    = (int)$m[1];
+    $body  = getBody();
+    $notes = trim($body['adminNotes'] ?? '');
+
+    $stmt = $db->prepare("UPDATE bot_submissions SET status='rejected', admin_notes=?, reviewed_at=NOW() WHERE id=?");
+    $stmt->execute([$notes ?: null, $id]);
+    if ($stmt->rowCount() === 0) respondError(404, 'Submission not found');
+
+    $stmt = $db->prepare('SELECT * FROM bot_submissions WHERE id = ?');
+    $stmt->execute([$id]);
+    respond(200, formatSubmission($stmt->fetch()));
+}
+
+// ── GET /referrals/{userId} ─────────────────────────────────
+
+if (preg_match('#^/referrals/(\d+)$#', $uri, $m) && $method === 'GET') {
+    $userId = (int)$m[1];
+
+    $stmt = $db->prepare('SELECT * FROM users WHERE id = ?');
+    $stmt->execute([$userId]);
+    $user = $stmt->fetch();
+    if (!$user) respondError(404, 'User not found');
+
+    $stmt = $db->prepare('SELECT r.*, u.username FROM referrals r JOIN users u ON u.id = r.referred_user_id WHERE r.referrer_id = ?');
+    $stmt->execute([$userId]);
+    $rows = $stmt->fetchAll();
+
+    $entries = array_map(fn($r) => [
+        'id'               => (int)$r['id'],
+        'referredUsername' => $r['username'],
+        'joinedAt'         => $r['joined_at'],
+    ], $rows);
+
+    respond(200, [
+        'userId'             => $userId,
+        'referralCode'       => $user['referral_code'],
+        'referralCount'      => count($rows),
+        'freeDeployDaysLeft' => (int)$user['free_deploy_days_left'],
+        'referrals'          => $entries,
+    ]);
+}
+
+// ── POST /referrals/apply ───────────────────────────────────
+
+if ($uri === '/referrals/apply' && $method === 'POST') {
+    $body         = getBody();
+    $userId       = (int)($body['userId'] ?? 0);
+    $referralCode = trim($body['referralCode'] ?? '');
+
+    if (!$userId || !$referralCode) respondError(400, 'userId and referralCode are required');
+
+    $stmt = $db->prepare('SELECT * FROM users WHERE referral_code = ?');
+    $stmt->execute([$referralCode]);
+    $referrer = $stmt->fetch();
+    if (!$referrer) respondError(400, 'Invalid referral code');
+    if ((int)$referrer['id'] === $userId) respondError(400, 'Cannot use your own referral code');
+
+    $stmt = $db->prepare('SELECT id FROM referrals WHERE referred_user_id = ?');
+    $stmt->execute([$userId]);
+    if ($stmt->fetch()) respondError(400, 'Already used a referral code');
+
+    $stmt = $db->prepare('INSERT INTO referrals (referrer_id, referred_user_id) VALUES (?, ?)');
+    $stmt->execute([(int)$referrer['id'], $userId]);
+
+    $stmt = $db->prepare('UPDATE users SET referred_by = ? WHERE id = ?');
+    $stmt->execute([(int)$referrer['id'], $userId]);
+
+    $stmt = $db->prepare('SELECT COUNT(*) AS cnt FROM referrals WHERE referrer_id = ?');
+    $stmt->execute([(int)$referrer['id']]);
+    $total = (int)$stmt->fetch()['cnt'];
+
+    $freeDeployDaysGranted = 0;
+    if ($total % 5 === 0) {
+        $freeDeployDaysGranted = 3;
+        $stmt = $db->prepare('UPDATE users SET free_deploy_days_left = 3 WHERE id = ?');
+        $stmt->execute([(int)$referrer['id']]);
+    }
+
+    respond(200, [
+        'success'               => true,
+        'message'               => $freeDeployDaysGranted > 0
+            ? "Referral applied! {$referrer['username']} earned $freeDeployDaysGranted free deployment days!"
+            : 'Referral applied successfully!',
+        'freeDeployDaysGranted' => $freeDeployDaysGranted,
+    ]);
+}
+
+// ════════════════════════════════════════════════════════════
+// ADMIN ROUTES — all require x-admin-key header
+// ════════════════════════════════════════════════════════════
+
+// ── POST /admin/setup-admin ──────────────────────────────────
+if ($uri === '/admin/setup-admin' && $method === 'POST') {
+    requireAdmin();
+    $body     = getBody();
+    $email    = trim($body['email'] ?? '');
+    $username = trim($body['username'] ?? '');
+    $pass     = $body['password'] ?? '';
+    if (!$email || !$username || !$pass) respondError(400, 'email, username, and password required');
+
+    // Auto-migrate: add is_admin column if missing
+    try {
+        $cols = $db->query("SHOW COLUMNS FROM users LIKE 'is_admin'")->fetchAll();
+        if (empty($cols)) {
+            $db->exec("ALTER TABLE users ADD COLUMN is_admin TINYINT(1) NOT NULL DEFAULT 0");
+        }
+    } catch (Exception $e) {}
+
+    // Auto-migrate: create activity_logs table
+    try {
+        $db->exec("CREATE TABLE IF NOT EXISTS activity_logs (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            user_id INT DEFAULT NULL,
+            action VARCHAR(100) NOT NULL,
+            details TEXT DEFAULT NULL,
+            ip_address VARCHAR(64) DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    } catch (Exception $e) {}
+
+    $stmt = $db->prepare('SELECT id FROM users WHERE email = ?');
+    $stmt->execute([$email]);
+    $existing = $stmt->fetch();
+
+    if ($existing) {
+        $db->prepare('UPDATE users SET is_admin=1 WHERE email=?')->execute([$email]);
+        respond(200, ['message' => 'User promoted to admin', 'id' => (int)$existing['id']]);
+    }
+
+    $hash = hashPassword($pass);
+    $ref  = strtoupper(bin2hex(random_bytes(4)));
+    $ins  = $db->prepare('INSERT INTO users (username,email,password_hash,referral_code,is_admin,free_deploy_days_left) VALUES (?,?,?,?,1,0)');
+    $ins->execute([$username, $email, $hash, $ref]);
+    $uid = (int)$db->lastInsertId();
+    $db->prepare('INSERT INTO wallets (user_id,balance_md,balance_kes) VALUES (?,0,0)')->execute([$uid]);
+    logActivity($db, $uid, 'admin_created', "Admin account created: $username", $_SERVER['REMOTE_ADDR'] ?? null);
+    respond(201, ['message' => 'Admin account created', 'user' => ['id' => $uid, 'username' => $username, 'isAdmin' => true]]);
+}
+
+// ── GET /admin/stats ─────────────────────────────────────────
+if ($uri === '/admin/stats' && $method === 'GET') {
+    requireAdmin();
+    $totalUsers     = (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
+    $totalDeps      = (int)$db->query('SELECT COUNT(*) FROM bot_deployments')->fetchColumn();
+    $pendingDeps    = (int)$db->query("SELECT COUNT(*) FROM bot_deployments WHERE status='pending'")->fetchColumn();
+    $runningDeps    = (int)$db->query("SELECT COUNT(*) FROM bot_deployments WHERE status='running'")->fetchColumn();
+    $totalDeposited = (int)$db->query("SELECT COALESCE(SUM(amount_md),0) FROM transactions WHERE type='deposit'")->fetchColumn();
+    $walletBal      = (int)$db->query('SELECT COALESCE(SUM(balance_md),0) FROM wallets')->fetchColumn();
+    $totalEvents    = (int)$db->query('SELECT COUNT(*) FROM activity_logs')->fetchColumn();
+    respond(200, compact('totalUsers','totalDeps','pendingDeps','runningDeps','totalDeposited','walletBal','totalEvents') + [
+        'totalDeployments'   => $totalDeps,
+        'pendingDeployments' => $pendingDeps,
+        'runningDeployments' => $runningDeps,
+        'totalWalletBalance' => $walletBal,
+    ]);
+}
+
+// ── GET /admin/users ─────────────────────────────────────────
+if ($uri === '/admin/users' && $method === 'GET') {
+    requireAdmin();
+    $users   = $db->query('SELECT * FROM users ORDER BY created_at DESC')->fetchAll();
+    $wallets = $db->query('SELECT * FROM wallets')->fetchAll();
+    $wmap    = [];
+    foreach ($wallets as $w) $wmap[$w['user_id']] = ['balanceMd' => (int)$w['balance_md'], 'balanceKes' => (int)$w['balance_kes']];
+    $result = array_map(fn($u) => array_merge(formatUser($u), ['wallet' => $wmap[$u['id']] ?? null]), $users);
+    respond(200, $result);
+}
+
+// ── PATCH /admin/users/{userId}/credit ───────────────────────
+if (preg_match('#^/admin/users/(\d+)/credit$#', $uri, $m) && $method === 'PATCH') {
+    requireAdmin();
+    $userId   = (int)$m[1];
+    $body     = getBody();
+    $amountMd = (int)($body['amountMd'] ?? 0);
+    $note     = $body['note'] ?? '';
+    if ($amountMd <= 0) respondError(400, 'Positive amountMd required');
+
+    $w = $db->prepare('SELECT * FROM wallets WHERE user_id=?');
+    $w->execute([$userId]);
+    $wallet = $w->fetch();
+    if (!$wallet) respondError(404, 'Wallet not found');
+
+    $db->prepare('UPDATE wallets SET balance_md=balance_md+?, balance_kes=balance_kes+? WHERE user_id=?')
+       ->execute([$amountMd, $amountMd, $userId]);
+    $db->prepare("INSERT INTO transactions (user_id,type,amount_md,description) VALUES (?,?,?,?)")
+       ->execute([$userId, 'deposit', $amountMd, $note ? "Admin credit: $note" : 'Admin manual credit']);
+
+    $uname = $db->prepare('SELECT username FROM users WHERE id=?');
+    $uname->execute([$userId]);
+    $un = $uname->fetchColumn() ?: "user#$userId";
+    logActivity($db, null, 'admin_credit', "Credited {$amountMd} MD to $un" . ($note ? " — $note" : ""), $_SERVER['REMOTE_ADDR'] ?? null);
+    respond(200, ['success' => true, 'newBalance' => (int)$wallet['balance_md'] + $amountMd]);
+}
+
+// ── PATCH /admin/users/{userId}/deduct ───────────────────────
+if (preg_match('#^/admin/users/(\d+)/deduct$#', $uri, $m) && $method === 'PATCH') {
+    requireAdmin();
+    $userId   = (int)$m[1];
+    $body     = getBody();
+    $amountMd = (int)($body['amountMd'] ?? 0);
+    $note     = $body['note'] ?? '';
+    if ($amountMd <= 0) respondError(400, 'Positive amountMd required');
+
+    $w = $db->prepare('SELECT * FROM wallets WHERE user_id=?');
+    $w->execute([$userId]);
+    $wallet = $w->fetch();
+    if (!$wallet) respondError(404, 'Wallet not found');
+
+    $newBal = max(0, (int)$wallet['balance_md'] - $amountMd);
+    $db->prepare('UPDATE wallets SET balance_md=?, balance_kes=? WHERE user_id=?')
+       ->execute([$newBal, $newBal, $userId]);
+    $db->prepare("INSERT INTO transactions (user_id,type,amount_md,description) VALUES (?,?,?,?)")
+       ->execute([$userId, 'deduction', -$amountMd, $note ? "Admin deduct: $note" : 'Admin manual deduction']);
+
+    $uname = $db->prepare('SELECT username FROM users WHERE id=?');
+    $uname->execute([$userId]);
+    $un = $uname->fetchColumn() ?: "user#$userId";
+    logActivity($db, null, 'admin_deduct', "Deducted {$amountMd} MD from $un" . ($note ? " — $note" : ""), $_SERVER['REMOTE_ADDR'] ?? null);
+    respond(200, ['success' => true, 'newBalance' => $newBal]);
+}
+
+// ── GET /admin/deployments ───────────────────────────────────
+if ($uri === '/admin/deployments' && $method === 'GET') {
+    requireAdmin();
+    $deps  = $db->query('SELECT * FROM bot_deployments ORDER BY deployed_at DESC')->fetchAll();
+    $users = $db->query('SELECT id,username,email FROM users')->fetchAll();
+    $umap  = [];
+    foreach ($users as $u) $umap[$u['id']] = ['username' => $u['username'], 'email' => $u['email']];
+    $result = array_map(fn($d) => array_merge($d, ['user' => $umap[$d['user_id']] ?? null]), $deps);
+    respond(200, $result);
+}
+
+// ── PATCH /admin/deployments/{id}/status ─────────────────────
+if (preg_match('#^/admin/deployments/([^/]+)/status$#', $uri, $m) && $method === 'PATCH') {
+    requireAdmin();
+    $id     = $m[1];
+    $body   = getBody();
+    $status = $body['status'] ?? '';
+    if (!in_array($status, ['running','stopped','pending'])) respondError(400, 'Invalid status');
+    $db->prepare('UPDATE bot_deployments SET status=? WHERE id=?')->execute([$status, $id]);
+    logActivity($db, null, 'admin_bot_status', "Bot $id → $status", $_SERVER['REMOTE_ADDR'] ?? null);
+    respond(200, ['success' => true, 'status' => $status]);
+}
+
+// ── DELETE /admin/deployments/{id} ───────────────────────────
+if (preg_match('#^/admin/deployments/([^/]+)$#', $uri, $m) && $method === 'DELETE') {
+    requireAdmin();
+    $id = $m[1];
+    $db->prepare('DELETE FROM bot_deployments WHERE id=?')->execute([$id]);
+    logActivity($db, null, 'admin_bot_delete', "Deleted deployment $id", $_SERVER['REMOTE_ADDR'] ?? null);
+    http_response_code(204); exit;
+}
+
+// ── GET /admin/transactions ──────────────────────────────────
+if ($uri === '/admin/transactions' && $method === 'GET') {
+    requireAdmin();
+    $txs   = $db->query('SELECT * FROM transactions ORDER BY created_at DESC LIMIT 500')->fetchAll();
+    $users = $db->query('SELECT id,username FROM users')->fetchAll();
+    $umap  = [];
+    foreach ($users as $u) $umap[$u['id']] = ['username' => $u['username']];
+    $result = array_map(fn($t) => array_merge($t, [
+        'amountMd' => (int)$t['amount_md'],
+        'user'     => $umap[$t['user_id']] ?? null,
+    ]), $txs);
+    respond(200, $result);
+}
+
+// ── GET /admin/events ────────────────────────────────────────
+if ($uri === '/admin/events' && $method === 'GET') {
+    requireAdmin();
+    $events = $db->query('SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 300')->fetchAll();
+    $users  = $db->query('SELECT id,username FROM users')->fetchAll();
+    $umap   = [];
+    foreach ($users as $u) $umap[$u['id']] = ['username' => $u['username']];
+    $result = array_map(fn($e) => array_merge($e, [
+        'user' => $e['user_id'] ? ($umap[$e['user_id']] ?? null) : null,
+    ]), $events);
+    respond(200, $result);
+}
+
+// ── 404 fallback ─────────────────────────────────────────────
+respondError(404, 'API endpoint not found');
