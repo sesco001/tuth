@@ -1,0 +1,142 @@
+akamesco@vmi3163461:~/keith-api$ pm2 logs keith-api --lines 20
+[TAILING] Tailing last 20 lines for [keith-api] process (change the value with --lines option)
+/home/makamesco/.pm2/logs/keith-api-error.log last 20 lines:
+21|keith-a |         ^
+21|keith-a |
+21|keith-a | Error: PORT environment variable is required but was not provided.
+21|keith-a |     at file:///home/makamesco/keith-api/artifacts/api-server/dist/index.mjs:32598:9
+21|keith-a |     at ModuleJob.run (node:internal/modules/esm/module_job:325:25)
+21|keith-a |     at async ModuleLoader.import (node:internal/modules/esm/loader:606:24)
+21|keith-a |     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)
+21|keith-a |
+21|keith-a | Node.js v20.20.1
+21|keith-a | file:///home/makamesco/keith-api/artifacts/api-server/dist/index.mjs:32598
+21|keith-a |   throw new Error(
+21|keith-a |         ^
+21|keith-a |
+21|keith-a | Error: PORT environment variable is required but was not provided.
+21|keith-a |     at file:///home/makamesco/keith-api/artifacts/api-server/dist/index.mjs:32598:9
+21|keith-a |     at ModuleJob.run (node:internal/modules/esm/module_job:325:25)
+21|keith-a |     at async ModuleLoader.import (node:internal/modules/esm/loader:606:24)
+21|keith-a |     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)
+21|keith-a |
+21|keith-a | Node.js v20.20.1
+
+/home/makamesco/.pm2/logs/keith-api-out.log last 20 lines:
+21|keith-a |     }
+21|keith-a | [12:34:06.058] ERROR (2926166): Error listening on port
+21|keith-a |     err: {
+21|keith-a |       "type": "Error",
+21|keith-a |       "message": "listen EADDRINUSE: address already in use :::4000",
+21|keith-a |       "stack":
+21|keith-a |           Error: listen EADDRINUSE: address already in use :::4000
+21|keith-a |               at Server.setupListenHandle [as _listen2] (node:net:1908:16)
+21|keith-a |               at listenInCluster (node:net:1965:12)
+21|keith-a |               at Server.listen (node:net:2067:7)
+21|keith-a |               at Function.listen (file:///home/makamesco/keith-api/node_modules/.pnpm/express@5.2.1/node_modules/express/lib/application.js:605:24)
+21|keith-a |               at file:///home/makamesco/keith-api/artifacts/api-server/src/index.ts:18:5
+21|keith-a |               at ModuleJob.run (node:internal/modules/esm/module_job:325:25)
+21|keith-a |               at ModuleLoader.import (node:internal/modules/esm/loader:606:24)
+21|keith-a |       "code": "EADDRINUSE",
+21|keith-a |       "errno": -98,
+21|keith-a |       "syscall": "listen",
+21|keith-a |       "address": "::",
+21|keith-a |       "port": 4000
+21|keith-a |     }
+
+21|keith-api  | [12:34:07.065] ERROR (2926243): Error listening on port
+21|keith-api  |     err: {
+21|keith-api  |       "type": "Error",
+21|keith-api  |       "message": "listen EADDRINUSE: address already in use :::4000",
+21|keith-api  |       "stack":
+21|keith-api  |           Error: listen EADDRINUSE: address already in use :::4000
+21|keith-api  |               at Server.setupListenHandle [as _listen2] (node:net:1908:16)
+21|keith-api  |               at listenInCluster (node:net:1965:12)
+21|keith-api  |               at Server.listen (node:net:2067:7)
+21|keith-api  |               at Function.listen (file:///home/makamesco/keith-api/node_modules/.pnpm/express@5.2.1/node_modules/express/lib/application.js:605:24)
+21|keith-api  |               at file:///home/makamesco/keith-api/artifacts/api-server/src/index.ts:18:5
+21|keith-api  |               at ModuleJob.run (node:internal/modules/esm/module_job:325:25)
+21|keith-api  |               at ModuleLoader.import (node:internal/modules/esm/loader:606:24)
+21|keith-api  |       "code": "EADDRINUSE",
+21|keith-api  |       "errno": -98,
+21|keith-api  |       "syscall": "listen",
+21|keith-api  |       "address": "::",
+21|keith-api  |       "port": 4000
+21|keith-api  |     }
+21|keith-api  | [12:34:08.174] ERROR (2926278): Error listening on port
+21|keith-api  |     err: {
+21|keith-api  |       "type": "Error",
+21|keith-api  |       "message": "listen EADDRINUSE: address already in use :::4000",
+21|keith-api  |       "stack":
+21|keith-api  |           Error: listen EADDRINUSE: address already in use :::4000
+21|keith-api  |               at Server.setupListenHandle [as _listen2] (node:net:1908:16)
+21|keith-api  |               at listenInCluster (node:net:1965:12)
+21|keith-api  |               at Server.listen (node:net:2067:7)
+21|keith-api  |               at Function.listen (file:///home/makamesco/keith-api/node_modules/.pnpm/express@5.2.1/node_modules/express/lib/application.js:605:24)
+21|keith-api  |               at file:///home/makamesco/keith-api/artifacts/api-server/src/index.ts:18:5
+21|keith-api  |               at ModuleJob.run (node:internal/modules/esm/module_job:325:25)
+21|keith-api  |               at ModuleLoader.import (node:internal/modules/esm/loader:606:24)
+21|keith-api  |       "code": "EADDRINUSE",
+21|keith-api  |       "errno": -98,
+21|keith-api  |       "syscall": "listen",
+21|keith-api  |       "address": "::",
+21|keith-api  |       "port": 4000
+21|keith-api  |     }
+21|keith-api  | [12:34:09.126] ERROR (2926334): Error listening on port
+21|keith-api  |     err: {
+21|keith-api  |       "type": "Error",
+21|keith-api  |       "message": "listen EADDRINUSE: address already in use :::4000",
+21|keith-api  |       "stack":
+21|keith-api  |           Error: listen EADDRINUSE: address already in use :::4000
+21|keith-api  |               at Server.setupListenHandle [as _listen2] (node:net:1908:16)
+21|keith-api  |               at listenInCluster (node:net:1965:12)
+21|keith-api  |               at Server.listen (node:net:2067:7)
+21|keith-api  |               at Function.listen (file:///home/makamesco/keith-api/node_modules/.pnpm/express@5.2.1/node_modules/express/lib/application.js:605:24)
+21|keith-api  |               at file:///home/makamesco/keith-api/artifacts/api-server/src/index.ts:18:5
+21|keith-api  |               at ModuleJob.run (node:internal/modules/esm/module_job:325:25)
+21|keith-api  |               at ModuleLoader.import (node:internal/modules/esm/loader:606:24)
+21|keith-api  |       "code": "EADDRINUSE",
+21|keith-api  |       "errno": -98,
+21|keith-api  |       "syscall": "listen",
+21|keith-api  |       "address": "::",
+21|keith-api  |       "port": 4000
+21|keith-api  |     }
+21|keith-api  | [12:34:09.910] ERROR (2926379): Error listening on port
+21|keith-api  |     err: {
+21|keith-api  |       "type": "Error",
+21|keith-api  |       "message": "listen EADDRINUSE: address already in use :::4000",
+21|keith-api  |       "stack":
+21|keith-api  |           Error: listen EADDRINUSE: address already in use :::4000
+21|keith-api  |               at Server.setupListenHandle [as _listen2] (node:net:1908:16)
+21|keith-api  |               at listenInCluster (node:net:1965:12)
+21|keith-api  |               at Server.listen (node:net:2067:7)
+21|keith-api  |               at Function.listen (file:///home/makamesco/keith-api/node_modules/.pnpm/express@5.2.1/node_modules/express/lib/application.js:605:24)
+21|keith-api  |               at file:///home/makamesco/keith-api/artifacts/api-server/src/index.ts:18:5
+21|keith-api  |               at ModuleJob.run (node:internal/modules/esm/module_job:325:25)
+21|keith-api  |               at ModuleLoader.import (node:internal/modules/esm/loader:606:24)
+21|keith-api  |       "code": "EADDRINUSE",
+21|keith-api  |       "errno": -98,
+21|keith-api  |       "syscall": "listen",
+21|keith-api  |       "address": "::",
+21|keith-api  |       "port": 4000
+21|keith-api  |     }
+21|keith-api  | [12:34:10.760] ERROR (2926425): Error listening on port
+21|keith-api  |     err: {
+21|keith-api  |       "type": "Error",
+21|keith-api  |       "message": "listen EADDRINUSE: address already in use :::4000",
+21|keith-api  |       "stack":
+21|keith-api  |           Error: listen EADDRINUSE: address already in use :::4000
+21|keith-api  |               at Server.setupListenHandle [as _listen2] (node:net:1908:16)
+21|keith-api  |               at listenInCluster (node:net:1965:12)
+21|keith-api  |               at Server.listen (node:net:2067:7)
+21|keith-api  |               at Function.listen (file:///home/makamesco/keith-api/node_modules/.pnpm/express@5.2.1/node_modules/express/lib/application.js:605:24)
+21|keith-api  |               at file:///home/makamesco/keith-api/artifacts/api-server/src/index.ts:18:5
+21|keith-api  |               at ModuleJob.run (node:internal/modules/esm/module_job:325:25)
+21|keith-api  |               at ModuleLoader.import (node:internal/modules/esm/loader:606:24)
+21|keith-api  |       "code": "EADDRINUSE",
+21|keith-api  |       "errno": -98,
+21|keith-api  |       "syscall": "listen",
+21|keith-api  |       "address": "::",
+21|keith-api  |       "port": 4000
+21|keith-api  |     }
+21|keith-api  | [12:34:11.793
