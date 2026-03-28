@@ -14,3 +14,84 @@ import * as zod from "zod";
 export const HealthCheckResponse = zod.object({
   status: zod.string(),
 });
+
+/**
+ * Returns all running and stopped bot instances
+ * @summary List all bot instances
+ */
+export const ListBotsResponse = zod.object({
+  bots: zod.array(
+    zod.object({
+      id: zod.string(),
+      port: zod.number(),
+      status: zod.enum(["starting", "running", "stopped", "error"]),
+      botName: zod.string(),
+      ownerNumber: zod.string(),
+      createdAt: zod.coerce.date(),
+      pid: zod.number().nullish(),
+      error: zod.string().nullish(),
+    }),
+  ),
+});
+
+/**
+ * Clones the Keith repo and starts a new bot on a unique port
+ * @summary Deploy a new bot instance
+ */
+export const deployBotBodyBotNameDefault = `KEITH-MD`;
+export const deployBotBodyPrefixDefault = `.`;
+export const deployBotBodyModeDefault = `public`;
+
+export const DeployBotBody = zod.object({
+  sessionId: zod
+    .string()
+    .describe("WhatsApp session ID \/ pairing code session"),
+  botName: zod
+    .string()
+    .default(deployBotBodyBotNameDefault)
+    .describe("Bot display name"),
+  prefix: zod
+    .string()
+    .default(deployBotBodyPrefixDefault)
+    .describe("Bot command prefix"),
+  mode: zod
+    .enum(["public", "private"])
+    .default(deployBotBodyModeDefault)
+    .describe("Bot operation mode"),
+  ownerNumber: zod
+    .string()
+    .describe("Owner WhatsApp number (with country code, no +)"),
+  config: zod
+    .record(zod.string(), zod.string())
+    .optional()
+    .describe("Additional environment variables for the bot"),
+});
+
+/**
+ * @summary Get a bot instance
+ */
+export const GetBotParams = zod.object({
+  id: zod.coerce.string(),
+});
+
+export const GetBotResponse = zod.object({
+  id: zod.string(),
+  port: zod.number(),
+  status: zod.enum(["starting", "running", "stopped", "error"]),
+  botName: zod.string(),
+  ownerNumber: zod.string(),
+  createdAt: zod.coerce.date(),
+  pid: zod.number().nullish(),
+  error: zod.string().nullish(),
+});
+
+/**
+ * @summary Stop and remove a bot instance
+ */
+export const StopBotParams = zod.object({
+  id: zod.coerce.string(),
+});
+
+export const StopBotResponse = zod.object({
+  message: zod.string(),
+});

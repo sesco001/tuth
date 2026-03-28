@@ -6,4 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 
+export * from "./apiError";
+export * from "./botInstance";
+export * from "./botInstanceStatus";
+export * from "./deployBotRequest";
+export * from "./deployBotRequestConfig";
+export * from "./deployBotRequestMode";
 export * from "./healthStatus";
+export * from "./listBots200";
+export * from "./stopBot200";

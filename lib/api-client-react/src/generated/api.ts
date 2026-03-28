@@ -5,18 +5,28 @@
  * API specification
  * OpenAPI spec version: 0.1.0
  */
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import type {
+  MutationFunction,
   QueryFunction,
   QueryKey,
+  UseMutationOptions,
+  UseMutationResult,
   UseQueryOptions,
   UseQueryResult,
 } from "@tanstack/react-query";
 
-import type { HealthStatus } from "./api.schemas";
+import type {
+  ApiError,
+  BotInstance,
+  DeployBotRequest,
+  HealthStatus,
+  ListBots200,
+  StopBot200,
+} from "./api.schemas";
 
 import { customFetch } from "../custom-fetch";
-import type { ErrorType } from "../custom-fetch";
+import type { ErrorType, BodyType } from "../custom-fetch";
 
 type AwaitedInput<T> = PromiseLike<T> | T;
 
@@ -99,3 +109,315 @@ export function useHealthCheck<
 
   return { ...query, queryKey: queryOptions.queryKey };
 }
+
+/**
+ * Returns all running and stopped bot instances
+ * @summary List all bot instances
+ */
+export const getListBotsUrl = () => {
+  return `/api/bots`;
+};
+
+export const listBots = async (options?: RequestInit): Promise<ListBots200> => {
+  return customFetch<ListBots200>(getListBotsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListBotsQueryKey = () => {
+  return [`/api/bots`] as const;
+};
+
+export const getListBotsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listBots>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<Awaited<ReturnType<typeof listBots>>, TError, TData>;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListBotsQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listBots>>> = ({
+    signal,
+  }) => listBots({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listBots>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListBotsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listBots>>
+>;
+export type ListBotsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List all bot instances
+ */
+
+export function useListBots<
+  TData = Awaited<ReturnType<typeof listBots>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<Awaited<ReturnType<typeof listBots>>, TError, TData>;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListBotsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * Clones the Keith repo and starts a new bot on a unique port
+ * @summary Deploy a new bot instance
+ */
+export const getDeployBotUrl = () => {
+  return `/api/bots`;
+};
+
+export const deployBot = async (
+  deployBotRequest: DeployBotRequest,
+  options?: RequestInit,
+): Promise<BotInstance> => {
+  return customFetch<BotInstance>(getDeployBotUrl(), {
+    ...options,
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(deployBotRequest),
+  });
+};
+
+export const getDeployBotMutationOptions = <
+  TError = ErrorType<ApiError>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deployBot>>,
+    TError,
+    { data: BodyType<DeployBotRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deployBot>>,
+  TError,
+  { data: BodyType<DeployBotRequest> },
+  TContext
+> => {
+  const mutationKey = ["deployBot"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deployBot>>,
+    { data: BodyType<DeployBotRequest> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return deployBot(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeployBotMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deployBot>>
+>;
+export type DeployBotMutationBody = BodyType<DeployBotRequest>;
+export type DeployBotMutationError = ErrorType<ApiError>;
+
+/**
+ * @summary Deploy a new bot instance
+ */
+export const useDeployBot = <
+  TError = ErrorType<ApiError>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deployBot>>,
+    TError,
+    { data: BodyType<DeployBotRequest> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof deployBot>>,
+  TError,
+  { data: BodyType<DeployBotRequest> },
+  TContext
+> => {
+  return useMutation(getDeployBotMutationOptions(options));
+};
+
+/**
+ * @summary Get a bot instance
+ */
+export const getGetBotUrl = (id: string) => {
+  return `/api/bots/${id}`;
+};
+
+export const getBot = async (
+  id: string,
+  options?: RequestInit,
+): Promise<BotInstance> => {
+  return customFetch<BotInstance>(getGetBotUrl(id), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetBotQueryKey = (id: string) => {
+  return [`/api/bots/${id}`] as const;
+};
+
+export const getGetBotQueryOptions = <
+  TData = Awaited<ReturnType<typeof getBot>>,
+  TError = ErrorType<ApiError>,
+>(
+  id: string,
+  options?: {
+    query?: UseQueryOptions<Awaited<ReturnType<typeof getBot>>, TError, TData>;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetBotQueryKey(id);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getBot>>> = ({
+    signal,
+  }) => getBot(id, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: !!id,
+    ...queryOptions,
+  } as UseQueryOptions<Awaited<ReturnType<typeof getBot>>, TError, TData> & {
+    queryKey: QueryKey;
+  };
+};
+
+export type GetBotQueryResult = NonNullable<Awaited<ReturnType<typeof getBot>>>;
+export type GetBotQueryError = ErrorType<ApiError>;
+
+/**
+ * @summary Get a bot instance
+ */
+
+export function useGetBot<
+  TData = Awaited<ReturnType<typeof getBot>>,
+  TError = ErrorType<ApiError>,
+>(
+  id: string,
+  options?: {
+    query?: UseQueryOptions<Awaited<ReturnType<typeof getBot>>, TError, TData>;
+    request?: SecondParameter<typeof customFetch>;
+  },
+): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetBotQueryOptions(id, options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Stop and remove a bot instance
+ */
+export const getStopBotUrl = (id: string) => {
+  return `/api/bots/${id}`;
+};
+
+export const stopBot = async (
+  id: string,
+  options?: RequestInit,
+): Promise<StopBot200> => {
+  return customFetch<StopBot200>(getStopBotUrl(id), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getStopBotMutationOptions = <
+  TError = ErrorType<ApiError>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof stopBot>>,
+    TError,
+    { id: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof stopBot>>,
+  TError,
+  { id: string },
+  TContext
+> => {
+  const mutationKey = ["stopBot"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof stopBot>>,
+    { id: string }
+  > = (props) => {
+    const { id } = props ?? {};
+
+    return stopBot(id, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type StopBotMutationResult = NonNullable<
+  Awaited<ReturnType<typeof stopBot>>
+>;
+
+export type StopBotMutationError = ErrorType<ApiError>;
+
+/**
+ * @summary Stop and remove a bot instance
+ */
+export const useStopBot = <
+  TError = ErrorType<ApiError>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof stopBot>>,
+    TError,
+    { id: string },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof stopBot>>,
+  TError,
+  { id: string },
+  TContext
+> => {
+  return useMutation(getStopBotMutationOptions(options));
+};

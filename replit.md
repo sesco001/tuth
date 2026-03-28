@@ -48,6 +48,33 @@ Every package extends `tsconfig.base.json` which sets `composite: true`. The roo
 - `pnpm run build` — runs `typecheck` first, then recursively runs `build` in all packages that define it
 - `pnpm run typecheck` — runs `tsc --build --emitDeclarationOnly` using project references
 
+## Bot Deployment API
+
+The API server includes a bot deployment system for the Keith WhatsApp bot (https://github.com/kkeizza/Keith).
+
+### Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/api/bots` | Deploy a new bot instance |
+| `GET` | `/api/bots` | List all bot instances |
+| `GET` | `/api/bots/:id` | Get a specific bot |
+| `DELETE` | `/api/bots/:id` | Stop and remove a bot |
+
+### Deploy Request Body
+```json
+{
+  "sessionId": "YOUR_SESSION_ID",
+  "ownerNumber": "254712345678",
+  "botName": "KEITH-MD",
+  "prefix": ".",
+  "mode": "public",
+  "config": {}
+}
+```
+
+Bots are cloned to `/tmp/keith-bots/<id>/` and each run on a unique port starting at 15000.
+
 ## Packages
 
 ### `artifacts/api-server` (`@workspace/api-server`)

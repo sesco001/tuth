@@ -8,3 +8,68 @@
 export interface HealthStatus {
   status: string;
 }
+
+/**
+ * Bot operation mode
+ */
+export type DeployBotRequestMode =
+  (typeof DeployBotRequestMode)[keyof typeof DeployBotRequestMode];
+
+export const DeployBotRequestMode = {
+  public: "public",
+  private: "private",
+} as const;
+
+/**
+ * Additional environment variables for the bot
+ */
+export type DeployBotRequestConfig = { [key: string]: string };
+
+export interface DeployBotRequest {
+  /** WhatsApp session ID / pairing code session */
+  sessionId: string;
+  /** Bot display name */
+  botName?: string;
+  /** Bot command prefix */
+  prefix?: string;
+  /** Bot operation mode */
+  mode?: DeployBotRequestMode;
+  /** Owner WhatsApp number (with country code, no +) */
+  ownerNumber: string;
+  /** Additional environment variables for the bot */
+  config?: DeployBotRequestConfig;
+}
+
+export type BotInstanceStatus =
+  (typeof BotInstanceStatus)[keyof typeof BotInstanceStatus];
+
+export const BotInstanceStatus = {
+  starting: "starting",
+  running: "running",
+  stopped: "stopped",
+  error: "error",
+} as const;
+
+export interface BotInstance {
+  id: string;
+  port: number;
+  status: BotInstanceStatus;
+  botName: string;
+  ownerNumber: string;
+  createdAt: string;
+  pid?: number | null;
+  error?: string | null;
+}
+
+export interface ApiError {
+  error: string;
+  message: string;
+}
+
+export type ListBots200 = {
+  bots: BotInstance[];
+};
+
+export type StopBot200 = {
+  message: string;
+};

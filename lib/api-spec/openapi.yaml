@@ -10,6 +10,8 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: bots
+    description: Bot deployment operations
 paths:
   /healthz:
     get:
@@ -24,6 +26,108 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /bots:
+    get:
+      operationId: listBots
+      tags: [bots]
+      summary: List all bot instances
+      description: Returns all running and stopped bot instances
+      responses:
+        "200":
+          description: List of bots
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bots:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BotInstance"
+                required:
+                  - bots
+    post:
+      operationId: deployBot
+      tags: [bots]
+      summary: Deploy a new bot instance
+      description: Clones the Keith repo and starts a new bot on a unique port
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeployBotRequest"
+      responses:
+        "201":
+          description: Bot deployed successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BotInstance"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "500":
+          description: Deployment failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /bots/{id}:
+    get:
+      operationId: getBot
+      tags: [bots]
+      summary: Get a bot instance
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Bot details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BotInstance"
+        "404":
+          description: Bot not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    delete:
+      operationId: stopBot
+      tags: [bots]
+      summary: Stop and remove a bot instance
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Bot stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                required:
+                  - message
+        "404":
+          description: Bot not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
 components:
   schemas:
     HealthStatus:
@@ -33,4 +137,73 @@ components:
           type: string
       required:
         - status
-
+    DeployBotRequest:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          description: WhatsApp session ID / pairing code session
+        botName:
+          type: string
+          description: Bot display name
+          default: KEITH-MD
+        prefix:
+          type: string
+          description: Bot command prefix
+          default: "."
+        mode:
+          type: string
+          description: Bot operation mode
+          enum: [public, private]
+          default: public
+        ownerNumber:
+          type: string
+          description: Owner WhatsApp number (with country code, no +)
+        config:
+          type: object
+          description: Additional environment variables for the bot
+          additionalProperties:
+            type: string
+      required:
+        - sessionId
+        - ownerNumber
+    BotInstance:
+      type: object
+      properties:
+        id:
+          type: string
+        port:
+          type: integer
+        status:
+          type: string
+          enum: [starting, running, stopped, error]
+        botName:
+          type: string
+        ownerNumber:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        pid:
+          type: integer
+          nullable: true
+        error:
+          type: string
+          nullable: true
+      required:
+        - id
+        - port
+        - status
+        - botName
+        - ownerNumber
+        - createdAt
+    ApiError:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+      required:
+        - error
+        - message
